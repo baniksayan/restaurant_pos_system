@@ -214,12 +214,15 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
       final response = await ApiService.getOrderDetailById(
         orderId: widget.orderId!,
       );
-      final order =
-          (response?.isSuccess == true && (response?.data?.isNotEmpty ?? false))
-              ? response!.data!.first
-              : null;
-      if (order?.orderNo != null) {
-        final clean = _cleanOrderNumber(order!.orderNo);
+      if (response == null ||
+          response.isSuccess != true ||
+          response.data == null ||
+          response.data!.isEmpty) {
+        return;
+      }
+      final order = response.data!.first;
+      if (order.orderNo != null) {
+        final clean = _cleanOrderNumber(order.orderNo);
         if (clean.isNotEmpty) {
           if (widget.orderId != null) {
             HiveService.saveOrderNo(widget.orderId!, clean);
@@ -231,8 +234,13 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
           }
         }
       }
+      final serverList = order.orderDetailList ?? [];
+      if (serverList.isEmpty && widget.cartItems.isNotEmpty) {
+        // Keep local cart items rather than blanking totals to 0.00 if server detail rows are empty.
+        return;
+      }
       final unbilled =
-          (order?.orderDetailList ?? [])
+          serverList
               .where((i) => (i.generatedBillNo ?? '').isEmpty)
               .toList();
       if (mounted) {
@@ -294,17 +302,37 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
             : _unbilledItems;
 
     return source
-        .map(
-          (i) => CartItem(
+        .map((i) {
+          final qty = (i.productQty != null && i.productQty! > 0)
+              ? i.productQty!
+              : 1;
+          double price = (i.itemPrice ?? 0).toDouble();
+          if (price <= 0.004 && (i.totPrice ?? 0) > 0.004) {
+            price = i.totPrice!.toDouble() / qty;
+          }
+          if (price <= 0.004 && widget.cartItems.isNotEmpty) {
+            final matchingLocal = widget.cartItems.where(
+              (c) =>
+                  (i.productId != null &&
+                      i.productId!.isNotEmpty &&
+                      c.id == i.productId) ||
+                  c.name.trim().toLowerCase() ==
+                      (i.productName ?? '').trim().toLowerCase(),
+            ).firstOrNull;
+            if (matchingLocal != null && matchingLocal.price > 0.004) {
+              price = matchingLocal.price;
+            }
+          }
+          return CartItem(
             id: i.productId ?? i.orderDetailId ?? '',
             name: i.productName ?? 'Item',
-            price: (i.itemPrice ?? 0).toDouble(),
-            quantity: i.productQty ?? 1,
+            price: price,
+            quantity: qty,
             tableId: widget.tableId ?? '',
             tableName: tableName,
             specialNotes: i.instruction,
-          ),
-        )
+          );
+        })
         .toList();
   }
 
@@ -1157,8 +1185,16 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
             0.0,
             (sum, t) => sum + t.amount,
           );
+          final stagedSettledAmount = tenders.fold<double>(
+            0.0,
+            (sum, t) => sum + t.settledBillAmount,
+          );
+          final stagedRoundOffAmount = tenders.fold<double>(
+            0.0,
+            (sum, t) => sum + t.roundOffAmount,
+          );
           final isFullyPaidAtCheckout =
-              total > 0 && stagedPaidAmount >= (total - 0.004);
+              total > 0 && stagedSettledAmount >= (total - 0.004);
 
           await showDialog(
             context: context,
@@ -1176,6 +1212,12 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
                   remainingUnbilledCount: remainingUnbilledCount,
                   paidAtCheckout: isFullyPaidAtCheckout,
                   paidAmount: stagedPaidAmount,
+                  roundOffAmount: stagedRoundOffAmount,
+                  billId: billingProvider.getBillIdForOrder(widget.orderId) ??
+                      billingProvider.billId,
+                  billNumber:
+                      billingProvider.getBillNumberForOrder(widget.orderId) ??
+                          billingProvider.billNumber,
                 ),
           );
         }

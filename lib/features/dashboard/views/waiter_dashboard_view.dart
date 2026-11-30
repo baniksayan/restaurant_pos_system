@@ -3,6 +3,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:provider/provider.dart';
+import 'package:restaurant_pos_system/features/billing/providers/billing_provider.dart';
 import 'package:restaurant_pos_system/features/billing/providers/tax_provider.dart';
 import 'package:restaurant_pos_system/data/models/restaurant_table.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
@@ -475,6 +476,9 @@ class _WaiterDashboardViewState extends State<WaiterDashboardView> {
                 orderNumber: orderNumber,
                 tableId: table.id,
                 billId: storedBillId,
+                billNumber: targetOrderId != null
+                    ? context.read<BillingProvider>().getBillNumberForOrder(targetOrderId)
+                    : null,
                 onPaymentCompleted: () {
                   tableProvider.refreshTables();
                   navProvider.clearTableSelection();

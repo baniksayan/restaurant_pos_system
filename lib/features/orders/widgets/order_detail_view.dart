@@ -110,7 +110,10 @@ class _OrderDetailViewState extends State<OrderDetailView>
   }
 
   double get _grandTotal {
-    if (_billDetails != null) return _billDetails!.billHeadDt.effectivePayableAmount;
+    if (_billDetails != null &&
+        _billDetails!.billHeadDt.effectivePayableAmount > 0.004) {
+      return _billDetails!.billHeadDt.effectivePayableAmount;
+    }
     return _subtotal + _gstAmount + _serviceCharge - _discount;
   }
 
@@ -587,8 +590,8 @@ class _OrderDetailViewState extends State<OrderDetailView>
                 (o) => CartItem(
                   id: o.orderId,
                   name: o.itemName,
-                  price: o.itemPrice,
-                  quantity: o.orderQty.round(),
+                  price: o.effectiveUnitPrice,
+                  quantity: o.orderQty.round() > 0 ? o.orderQty.round() : 1,
                   tableId: '',
                   tableName: '',
                 ),
@@ -598,9 +601,22 @@ class _OrderDetailViewState extends State<OrderDetailView>
       final discountAmount =
           billData.billHeadDt.discountAmnt + billData.billHeadDt.specDisAmt;
 
-      final billTimestamp = billData.billHeadDt.parsedBillDate ??
-          bill.billDate ??
-          DateTime.now();
+      final billTimestamp = billData.billHeadDt.resolveEffectiveBillDate(
+        billId: bill.billId,
+        orderNo: bill.orderNo,
+        fallback: bill.billDate ?? widget.order.orderTime,
+      );
+
+      final effectiveSubtotal = billData.effectiveSubtotalAmount > 0.004
+          ? billData.effectiveSubtotalAmount
+          : bill.amount;
+      final serverPayable = billData.billHeadDt.effectivePayableAmount;
+      final effectiveTotal =
+          serverPayable > 0.004 ? serverPayable : bill.amount;
+      final resolvedGst =
+          (effectiveTotal - effectiveSubtotal) > 0.004
+              ? (effectiveTotal - effectiveSubtotal)
+              : (gstAmount > 0 ? gstAmount : 0.0);
 
       final hiveCustomerName = HiveService.getCustomerName(bill.billId) ??
           (bill.billNo.isNotEmpty ? HiveService.getCustomerName(bill.billNo) : null) ??
@@ -641,9 +657,9 @@ class _OrderDetailViewState extends State<OrderDetailView>
                 : bill.orderNo,
         orderNumber: bill.orderNo,
         orderTime: billTimestamp,
-        subtotal: billData.billHeadDt.amountAfterDisc,
-        gstAmount: gstAmount > 0 ? gstAmount : 0,
-        total: billData.billHeadDt.effectivePayableAmount,
+        subtotal: effectiveSubtotal,
+        gstAmount: resolvedGst,
+        total: effectiveTotal,
         companyName: billData.companyDt.companyName,
         companyAddress: billData.companyDt.companyAddress,
         companyPhone: billData.companyDt.contactNo,
@@ -2441,6 +2457,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
               orderNumber: _orderNo ?? widget.order.orderId.toString(),
               totalAmount: _grandTotal,
               billId: _billId,
+              billNumber: _billNo,
               tableId:
                   widget.order.orderType == 'Table Orders'
                       ? widget.order.tableNumber
@@ -2653,7 +2670,11 @@ class _OrderDetailViewState extends State<OrderDetailView>
                 ? _formatTableName(widget.order.tableNumber)
                 : 'Table 1',
         orderNumber: effectiveOrderNo,
-        orderTime: billData.billHeadDt.parsedBillDate ?? widget.order.orderTime,
+        orderTime: billData.billHeadDt.resolveEffectiveBillDate(
+          billId: _billId,
+          orderNo: effectiveOrderNo,
+          fallback: widget.order.orderTime,
+        ),
         subtotal: _subtotal,
         gstAmount: _gstAmount,
         total: _grandTotal,

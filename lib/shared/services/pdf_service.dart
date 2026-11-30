@@ -2,6 +2,7 @@
 
 import 'dart:io';
 import 'dart:typed_data';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
@@ -14,6 +15,7 @@ import 'package:restaurant_pos_system/data/models/bill_details_response.dart'
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:restaurant_pos_system/data/models/tax_api_res_model.dart';
 import 'package:restaurant_pos_system/core/utils/no_emoji_formatter.dart';
+import 'package:restaurant_pos_system/core/utils/date_time_formatter.dart';
 import '../../core/constants/currency_constants.dart';
 import 'package:restaurant_pos_system/features/billing/utils/bill_item_merger.dart';
 
@@ -657,6 +659,7 @@ class PDFService {
     // zeros) when it doesn't, e.g. printing immediately after createBill
     // before that fetch has happened.
     List<PaymentDetail>? payments,
+    @visibleForTesting bool compress = true,
   }) async {
     final resolvedName = removeEmojis(
       (companyName != null && companyName.trim().isNotEmpty)
@@ -686,8 +689,54 @@ class PDFService {
 
     final dateStr = _formatDate(orderTime);
     final timeStr = _formatTime(orderTime);
+    final hasClockTime = DateTimeFormatter.hasTime(orderTime);
     final mergedItems = BillItemMerger.mergeDynamicCartItems(items);
-    final pdf = pw.Document();
+
+    double itemsSubtotal = 0.0;
+    for (final item in mergedItems) {
+      final double itemPrice = (item as dynamic).price is num
+          ? ((item as dynamic).price as num).toDouble()
+          : 0.0;
+      final int itemQty = (item as dynamic).quantity is num
+          ? ((item as dynamic).quantity as num).toInt()
+          : 1;
+      itemsSubtotal += itemPrice * itemQty;
+    }
+    final double effectiveSubtotal = subtotal > 0.004 ? subtotal : itemsSubtotal;
+    final double netBase = (effectiveSubtotal - discountAmount) > 0
+        ? (effectiveSubtotal - discountAmount)
+        : 0.0;
+
+    double effectiveGst = gstAmount > 0.004 ? gstAmount : 0.0;
+    if (effectiveGst <= 0.004 && total > netBase + 0.004) {
+      effectiveGst = total - netBase;
+    }
+
+    final resolvedTaxes = _resolveEffectiveTaxes(
+      taxBreakdown: taxBreakdown,
+      includeFallbackWhenZeroTax: effectiveGst > 0.004 || total <= 0.004,
+    );
+    final totalTaxPct = resolvedTaxes.fold<double>(
+      0.0,
+      (sum, t) => sum + ((t['percentage'] as num?)?.toDouble() ?? 0.0),
+    );
+    if (effectiveGst <= 0.004 &&
+        netBase > 0.004 &&
+        totalTaxPct > 0.004 &&
+        (total <= 0.004 || (taxBreakdown != null && taxBreakdown.isNotEmpty))) {
+      effectiveGst = netBase * (totalTaxPct / 100.0);
+    }
+
+    final double effectiveTotal;
+    if (total > 0.004 && !(total <= netBase + 0.004 && effectiveGst > 0.004)) {
+      effectiveTotal = total;
+    } else if (netBase > 0.004 || effectiveGst > 0.004) {
+      effectiveTotal = (netBase + effectiveGst).ceilToDouble();
+    } else {
+      effectiveTotal = 0.0;
+    }
+
+    final pdf = pw.Document(compress: compress);
 
     pdf.addPage(
       pw.Page(
@@ -751,8 +800,10 @@ class PDFService {
               pw.SizedBox(height: 8),
 
               _thermalRow('Bill No', billNo?.isNotEmpty == true ? billNo! : orderNumber),
-              _thermalRow('Order No', orderNumber),
-              _thermalRow('Date & Time', '$dateStr  $timeStr'),
+              _thermalRow(
+                hasClockTime ? 'Date & Time' : 'Date',
+                hasClockTime ? '$dateStr  $timeStr' : dateStr,
+              ),
               _thermalRow('Table', tableName.isNotEmpty ? tableName : tableId),
               if (customerName != null && customerName.trim().isNotEmpty)
                 _thermalRow('Customer', removeEmojis(customerName.trim())),
@@ -823,18 +874,18 @@ class PDFService {
                 pw.SizedBox(height: 6),
               ],
 
-              _thermalTotalRow('Subtotal', subtotal),
+              _thermalTotalRow('Subtotal', effectiveSubtotal),
               if (discountAmount > 0)
                 _thermalTotalRow('Discount', -discountAmount),
               ..._buildThermalTaxBreakdown(
-                subtotal: subtotal,
-                gstAmount: gstAmount,
-                taxBreakdown: taxBreakdown,
+                subtotal: netBase,
+                gstAmount: effectiveGst,
+                taxBreakdown: effectiveGst > 0.004 ? resolvedTaxes : const [],
               ),
               pw.SizedBox(height: 4),
               _kotDashedLine(),
               pw.SizedBox(height: 4),
-              _thermalTotalRow('TOTAL', total, emphasize: true),
+              _thermalTotalRow('GRAND TOTAL', effectiveTotal, emphasize: true),
 
               if (payments != null && payments.isNotEmpty) ...[
                 pw.SizedBox(height: 8),
@@ -1353,10 +1404,9 @@ class PDFService {
     );
   }
 
-  static List<pw.Widget> _buildThermalTaxBreakdown({
-    required double subtotal,
-    required double gstAmount,
+  static List<Map<String, dynamic>> _resolveEffectiveTaxes({
     List<Map<String, dynamic>>? taxBreakdown,
+    bool includeFallbackWhenZeroTax = true,
   }) {
     List<Map<String, dynamic>> effectiveTaxes = [];
     if (taxBreakdown != null && taxBreakdown.isNotEmpty) {
@@ -1378,12 +1428,22 @@ class PDFService {
       }
     }
 
-    if (effectiveTaxes.isEmpty) {
+    if (effectiveTaxes.isEmpty && includeFallbackWhenZeroTax) {
       effectiveTaxes = [
         {'name': 'CGST', 'percentage': 5.0},
         {'name': 'SGST', 'percentage': 5.0},
       ];
     }
+    return effectiveTaxes;
+  }
+
+  static List<pw.Widget> _buildThermalTaxBreakdown({
+    required double subtotal,
+    required double gstAmount,
+    List<Map<String, dynamic>>? taxBreakdown,
+  }) {
+    final effectiveTaxes = taxBreakdown ?? _resolveEffectiveTaxes();
+    if (effectiveTaxes.isEmpty) return const [];
 
     final totalTaxPct = effectiveTaxes.fold<double>(
       0.0,
@@ -1399,10 +1459,8 @@ class PDFService {
       final label = '$rawName ($pctStr%)';
 
       double compAmt = 0.0;
-      if (gstAmount > 0 && totalTaxPct > 0) {
+      if (gstAmount > 0.004 && totalTaxPct > 0.004) {
         compAmt = gstAmount * (pct / totalTaxPct);
-      } else if (subtotal > 0 && pct > 0) {
-        compAmt = subtotal * (pct / 100.0);
       }
       widgets.add(_thermalTotalRow(label, compAmt));
     }

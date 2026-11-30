@@ -23,29 +23,33 @@ class CashTenderCard extends StatelessWidget {
     required this.onChanged,
   });
 
+  double get _roundedDueAmount => CurrencyConstants.roundCashAmount(dueAmount);
+
   double? get _received {
     final text = controller.text.trim();
     if (text.isEmpty) return null;
-    return double.tryParse(text);
+    final raw = double.tryParse(text);
+    return raw == null ? null : CurrencyConstants.roundCashAmount(raw);
   }
 
   bool get _isShort {
     final received = _received;
     if (received == null) return false;
-    return received < dueAmount;
+    return received < _roundedDueAmount;
   }
 
   double get _change {
     final received = _received;
     if (received == null) return 0;
-    final diff = received - dueAmount;
-    return diff > 0 ? diff : 0;
+    final diff = received - _roundedDueAmount;
+    return diff > 0 ? CurrencyConstants.roundCashAmount(diff) : 0;
   }
 
   List<double> _quickAmounts() {
-    final amounts = <double>{dueAmount};
+    final roundedDue = _roundedDueAmount;
+    final amounts = <double>{roundedDue};
     for (final note in const [50.0, 100.0, 200.0, 500.0, 1000.0]) {
-      if (note >= dueAmount) {
+      if (note >= roundedDue) {
         amounts.add(note);
       }
       if (amounts.length >= 4) break;
@@ -102,7 +106,7 @@ class CashTenderCard extends StatelessWidget {
             runSpacing: 8,
             children:
                 _quickAmounts().map((amount) {
-                  final isExact = amount == dueAmount;
+                  final isExact = amount == _roundedDueAmount;
                   return _QuickAmountChip(
                     label:
                         isExact
@@ -141,7 +145,7 @@ class CashTenderCard extends StatelessWidget {
                 ),
                 Text(
                   CurrencyConstants.format(
-                    _isShort ? (dueAmount - (_received ?? 0)) : _change,
+                    _isShort ? (_roundedDueAmount - (_received ?? 0)) : _change,
                   ),
                   style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.w900,

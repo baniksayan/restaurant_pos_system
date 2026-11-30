@@ -30,7 +30,7 @@ class TenderListCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // Section Title
         Text(
@@ -116,6 +116,7 @@ class TenderListCard extends StatelessWidget {
 
   Widget _buildEmptyState() {
     return AppCard.outlined(
+      width: double.infinity,
       onTap: onAddAnotherPayment,
       borderRadius: AppRadius.card,
       backgroundColor: const Color(0xFFF8FAFC),
@@ -197,11 +198,6 @@ class TenderListCard extends StatelessWidget {
           const Color(0xFFDCFCE7),
           const Color(0xFF16A34A),
         ),
-      'card' => (
-          Icons.credit_card_rounded,
-          const Color(0xFFE0E7FF),
-          const Color(0xFF4F46E5),
-        ),
       'upi' => (
           Icons.qr_code_2_rounded,
           const Color(0xFFF3E8FF),
@@ -240,6 +236,7 @@ class TenderListCard extends StatelessWidget {
     VoidCallback? onDelete,
   }) {
     return AppCard.flat(
+      width: double.infinity,
       padding: const EdgeInsets.symmetric(
         horizontal: AppSpacing.md,
         vertical: AppSpacing.sm + 4,

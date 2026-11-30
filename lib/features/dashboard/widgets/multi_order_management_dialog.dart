@@ -45,6 +45,7 @@ class OrderDynamicInfo {
   final double paidAmount;
   final double balanceAmount;
   final String? billId;
+  final String? billNumber;
   final bool isBilled;
   final OrderPaymentStatus paymentStatus;
   final OrderKitchenStatus kitchenStatus;
@@ -62,6 +63,7 @@ class OrderDynamicInfo {
     required this.paidAmount,
     required this.balanceAmount,
     this.billId,
+    this.billNumber,
     required this.isBilled,
     required this.paymentStatus,
     required this.kitchenStatus,
@@ -221,6 +223,7 @@ class _MultiOrderManagementDialogState
             double itemsSum = 0.0;
             String? resolvedBillId =
                 order.billId ?? HiveService.getOrderBillId(order.orderId);
+            String? resolvedBillNumber;
             bool isActuallyBilled = order.isBilled;
             bool isActuallyPaid = false;
             final List<String> topItems = [];
@@ -243,6 +246,10 @@ class _MultiOrderManagementDialogState
                   order.orderId,
                   resolvedBillId!,
                 );
+              }
+              if (headData.generatedBillNo != null &&
+                  headData.generatedBillNo!.trim().isNotEmpty) {
+                resolvedBillNumber = headData.generatedBillNo!.trim();
               }
 
               if (headData.isBilled == true) {
@@ -344,6 +351,9 @@ class _MultiOrderManagementDialogState
                     cust.toLowerCase() != 'walk-in customer') {
                   customerName = cust;
                 }
+                if (billResp.data!.billHeadDt.billNo.trim().isNotEmpty) {
+                  resolvedBillNumber = billResp.data!.billHeadDt.billNo.trim();
+                }
                 if (billResp.data!.isPaidInFull) {
                   isActuallyPaid = true;
                 }
@@ -377,6 +387,7 @@ class _MultiOrderManagementDialogState
                 paidAmount: paidAmount,
                 balanceAmount: balanceAmount,
                 billId: resolvedBillId,
+                billNumber: resolvedBillNumber,
                 isBilled: isActuallyBilled,
                 paymentStatus: paymentStatus,
                 kitchenStatus: kitchenStatus,
@@ -1361,7 +1372,13 @@ class _MultiOrderManagementDialogState
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
                         child: Text(
-                          isAwaitingOrder ? table.name : orderNo,
+                          isAwaitingOrder
+                              ? table.name
+                              : (isBilled &&
+                                      dynamicInfo?.billNumber != null &&
+                                      dynamicInfo!.billNumber!.trim().isNotEmpty
+                                  ? dynamicInfo.billNumber!.trim()
+                                  : orderNo),
                           maxLines: 1,
                           style: TextStyle(
                             fontSize: 14,
@@ -2113,6 +2130,7 @@ class _MultiOrderManagementDialogState
           orderNumber: order.generatedOrderNo,
           tableId: table.id,
           billId: storedBillId,
+          billNumber: dynamicInfo?.billNumber,
           totalAmount: dynamicInfo?.totalAmount,
           onPaymentCompleted: () {
             tableProvider.refreshTables();

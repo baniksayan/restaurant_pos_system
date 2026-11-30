@@ -276,7 +276,7 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
                         if (data.billHeadDt.customerName.isNotEmpty) {
                           customerName = data.billHeadDt.customerName;
                         }
-                        if (data.billHeadDt.parsedBillDate != null) {
+                        if (DateTimeFormatter.hasTime(data.billHeadDt.parsedBillDate)) {
                           resolvedBillDate = data.billHeadDt.parsedBillDate;
                         }
                       }
@@ -569,6 +569,7 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
           builder:
               (_) => PaymentPage(
                 billId: bill.billId,
+                billNumber: bill.billNo,
                 orderId: matchedOrderId,
                 tableId: matchedTableId,
                 orderNumber:

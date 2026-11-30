@@ -1,10 +1,28 @@
 import 'package:restaurant_pos_system/core/utils/date_time_formatter.dart';
+import 'package:restaurant_pos_system/data/local/hive_service.dart';
 
 double _safeToDouble(dynamic v, [double defaultValue = 0.0]) {
   if (v == null) return defaultValue;
   if (v is num) return v.toDouble();
   if (v is String) return double.tryParse(v.trim()) ?? defaultValue;
   return defaultValue;
+}
+
+double _firstPositiveDouble(Map<String, dynamic> json, List<String> keys) {
+  for (final k in keys) {
+    final val = _safeToDouble(json[k]);
+    if (val > 0.004) return val;
+  }
+  return 0.0;
+}
+
+Map<String, dynamic> _extractJsonMap(dynamic raw) {
+  if (raw is Map<String, dynamic>) return raw;
+  if (raw is Map) return Map<String, dynamic>.from(raw);
+  if (raw is List && raw.isNotEmpty && raw.first is Map) {
+    return Map<String, dynamic>.from(raw.first as Map);
+  }
+  return <String, dynamic>{};
 }
 
 class BillDetailsResponse {
@@ -57,6 +75,21 @@ class BillDetailsData {
     required this.paymentDetail,
   });
 
+  /// Total computed from item lines when bill header amounts are 0/missing.
+  double get itemsTotalAmount {
+    return billOrderDt.fold(0.0, (sum, o) {
+      final line = o.totalItemPrice > 0 ? o.totalItemPrice : (o.itemPrice * o.orderQty);
+      return sum + line;
+    });
+  }
+
+  /// Best available pre-tax subtotal from header, falling back to item lines.
+  double get effectiveSubtotalAmount {
+    if (billHeadDt.amountAfterDisc > 0.004) return billHeadDt.amountAfterDisc;
+    if (billHeadDt.billAmountExclTax > 0.004) return billHeadDt.billAmountExclTax;
+    return itemsTotalAmount;
+  }
+
   /// Total amount collected across all payments recorded for this bill
   double get totalPaidAmount {
     return paymentDetail.fold(0.0, (sum, p) => sum + p.paymentAmount);
@@ -71,8 +104,8 @@ class BillDetailsData {
 
   factory BillDetailsData.fromJson(Map<String, dynamic> json) {
     return BillDetailsData(
-      companyDt: CompanyDetails.fromJson(json['companyDt'] ?? {}),
-      billHeadDt: BillHeadDetails.fromJson(json['billHeadDt'] ?? {}),
+      companyDt: CompanyDetails.fromJson(_extractJsonMap(json['companyDt'])),
+      billHeadDt: BillHeadDetails.fromJson(_extractJsonMap(json['billHeadDt'])),
       orderChanelDt:
           (json['orderChanelDt'] as List<dynamic>?)
               ?.map((item) => OrderChannelDetails.fromJson(item))
@@ -179,6 +212,62 @@ class BillHeadDetails {
 
   DateTime? get parsedBillDate => DateTimeFormatter.parseDateTime(billDate);
 
+  /// Resolves the best available bill timestamp with real clock time.
+  ///
+  /// The backend's `Order/getBillDetailByBillId` commonly returns a date-only
+  /// `billDate` string (e.g. `"30/11/2026"`), which parses as `00:00:00`
+  /// (`12:00 AM`). When the server timestamp carries no real clock time, we
+  /// recover it from Hive's saved billing timestamp or caller [fallback].
+  DateTime resolveEffectiveBillDate({
+    String? billId,
+    String? orderNo,
+    DateTime? fallback,
+  }) {
+    final parsed = parsedBillDate;
+    if (DateTimeFormatter.hasTime(parsed)) {
+      return parsed!;
+    }
+
+    DateTime? matchedHiveTime;
+    for (final key in [billId, billNo, orderNo]) {
+      if (key != null && key.trim().isNotEmpty) {
+        final stored = HiveService.getBillTimestamp(key.trim());
+        if (DateTimeFormatter.hasTime(stored)) {
+          matchedHiveTime = stored;
+          break;
+        }
+      }
+    }
+
+    if (matchedHiveTime != null) {
+      if (parsed == null ||
+          (matchedHiveTime.year == parsed.year &&
+              matchedHiveTime.month == parsed.month &&
+              matchedHiveTime.day == parsed.day)) {
+        return matchedHiveTime;
+      }
+      return DateTime(
+        parsed.year,
+        parsed.month,
+        parsed.day,
+        matchedHiveTime.hour,
+        matchedHiveTime.minute,
+        matchedHiveTime.second,
+      );
+    }
+
+    if (DateTimeFormatter.hasTime(fallback)) {
+      if (parsed == null ||
+          (fallback!.year == parsed.year &&
+              fallback.month == parsed.month &&
+              fallback.day == parsed.day)) {
+        return fallback!;
+      }
+    }
+
+    return parsed ?? fallback ?? DateTime.now();
+  }
+
   /// Effective payable bill amount, checking billAmountInclTax first,
   /// falling back to billAmountExclTax or amountAfterDisc if tax is 0 or uncalculated.
   double get effectivePayableAmount {
@@ -189,17 +278,23 @@ class BillHeadDetails {
   }
 
   factory BillHeadDetails.fromJson(Map<String, dynamic> json) {
+    final afterDisc = _firstPositiveDouble(json, ['amountAfterDisc', 'subTotal', 'subtotal']);
+    final exclTax = _firstPositiveDouble(json, ['billAmountExclTax', 'exclTaxAmount']);
+    final inclTax = _firstPositiveDouble(
+      json,
+      ['billAmountInclTax', 'grandTotal', 'netAmount', 'billAmount', 'totalAmount'],
+    );
     return BillHeadDetails(
-      billNo: (json['billNo'] ?? '').toString(),
-      billDate: (json['billDate'] ?? json['billDateTime'] ?? json['createdOn'] ?? '').toString(),
+      billNo: (json['billNo'] ?? json['generatedBillNo'] ?? '').toString(),
+      billDate: (json['billDateTime'] ?? json['billDate'] ?? json['createdOn'] ?? '').toString(),
       billCreatedBy: (json['billCreatedBy'] ?? '').toString(),
       discountPerc: _safeToDouble(json['discountPerc']),
       discountAmnt: _safeToDouble(json['discountAmnt']),
       specDisPer: _safeToDouble(json['specDisPer']),
       specDisAmt: _safeToDouble(json['specDisAmt']),
-      amountAfterDisc: _safeToDouble(json['amountAfterDisc']),
-      billAmountExclTax: _safeToDouble(json['billAmountExclTax']),
-      billAmountInclTax: _safeToDouble(json['billAmountInclTax']),
+      amountAfterDisc: afterDisc > 0.004 ? afterDisc : exclTax,
+      billAmountExclTax: exclTax > 0.004 ? exclTax : afterDisc,
+      billAmountInclTax: inclTax,
       customerName: DateTimeFormatter.resolveCustomerName(json),
       custMobNo: (json['custMobNo'] ?? '').toString(),
       returnToCustomer: _safeToDouble(json['returnToCustomer']),
@@ -274,6 +369,12 @@ class BillOrderDetails {
   final double itemPrice;
   final double totalItemPrice;
 
+  double get effectiveUnitPrice {
+    if (itemPrice > 0.004) return itemPrice;
+    final qty = orderQty > 0 ? orderQty : 1.0;
+    return totalItemPrice > 0.004 ? totalItemPrice / qty : 0.0;
+  }
+
   BillOrderDetails({
     required this.orderId,
     required this.orderNo,
@@ -291,7 +392,7 @@ class BillOrderDetails {
       json['orderQty'] ?? json['productQty'] ?? json['quantity'] ?? json['qty'],
       1.0,
     );
-    final price = _safeToDouble(
+    var price = _safeToDouble(
       json['itemPrice'] ?? json['price'] ?? json['rate'],
       0.0,
     );
@@ -299,6 +400,9 @@ class BillOrderDetails {
       json['totalItemPrice'] ?? json['totPrice'] ?? json['totalPrice'],
       0.0,
     );
+    if (price <= 0.004 && totPrice > 0.004 && qty > 0) {
+      price = totPrice / qty;
+    }
 
     return BillOrderDetails(
       orderId: (json['orderId'] ?? json['orderHeadId'] ?? '').toString(),

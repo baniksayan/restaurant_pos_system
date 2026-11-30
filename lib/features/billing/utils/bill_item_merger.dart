@@ -118,9 +118,9 @@ class BillItemMerger {
         id = item.id;
       } else if (item is BillOrderDetails) {
         name = item.itemName.trim().isNotEmpty ? item.itemName.trim() : 'Item';
-        price = item.itemPrice;
         quantity = item.orderQty.round();
         if (quantity < 1) quantity = 1;
+        price = item.effectiveUnitPrice;
         uom = item.uom.isNotEmpty ? item.uom : null;
         id = item.orderId;
       } else if (item is Map) {

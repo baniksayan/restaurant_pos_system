@@ -13,11 +13,15 @@ import 'package:restaurant_pos_system/features/payment/widgets/tender_list_card.
 class TakePaymentStep extends StatefulWidget {
   final String orderNumber;
   final double total;
+  final String? billId;
+  final String? billNumber;
 
   const TakePaymentStep({
     super.key,
     required this.orderNumber,
     required this.total,
+    this.billId,
+    this.billNumber,
   });
 
   @override
@@ -30,15 +34,35 @@ class _TakePaymentStepState extends State<TakePaymentStep> {
   double get _stagedTotal =>
       _tenders.fold(0.0, (sum, t) => sum + t.amount);
 
+  double get _totalRoundOff =>
+      _tenders.fold(0.0, (sum, t) => sum + t.roundOffAmount);
+
+  double get _totalReturnAmount =>
+      _tenders.fold(0.0, (sum, t) => sum + t.returnAmount);
+
+  double get _totalCovered => _stagedTotal + _totalRoundOff;
+
   double get _remaining {
-    final left = widget.total - _stagedTotal;
-    return left > 0 ? left : 0.0;
+    final left = widget.total - _totalCovered;
+    return left > 0.004 ? left : 0.0;
   }
 
   bool get _fullySettled => _remaining <= 0.004;
 
+  String get _resolvedBillLabel {
+    if (widget.billNumber != null && widget.billNumber!.trim().isNotEmpty) {
+      return widget.billNumber!.trim();
+    }
+    if (widget.billId != null && widget.billId!.trim().isNotEmpty) {
+      return widget.billId!.trim();
+    }
+    return '';
+  }
+
+  bool get _hasBill => _resolvedBillLabel.isNotEmpty;
+
   PaymentStatusState get _currentStatus {
-    if (_fullySettled || (widget.total > 0 && _stagedTotal >= widget.total - 0.004)) {
+    if (_fullySettled || (widget.total > 0 && _totalCovered >= widget.total - 0.004)) {
       return PaymentStatusState.paidInFull;
     }
     if (_stagedTotal > 0.004) {
@@ -54,6 +78,7 @@ class _TakePaymentStepState extends State<TakePaymentStep> {
       context,
       _remaining,
       orderNumber: widget.orderNumber,
+      billId: _resolvedBillLabel,
     );
     if (tender == null || !mounted) return;
     setState(() => _tenders.add(tender));
@@ -114,7 +139,9 @@ class _TakePaymentStepState extends State<TakePaymentStep> {
                     border: Border.all(color: const Color(0xFFE2E8F0), width: 1),
                   ),
                   child: Text(
-                    'Order #${widget.orderNumber}',
+                    _hasBill
+                        ? 'Bill ID: $_resolvedBillLabel'
+                        : 'Order #${widget.orderNumber}',
                     style: const TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
@@ -146,6 +173,8 @@ class _TakePaymentStepState extends State<TakePaymentStep> {
               paidAmount: _stagedTotal,
               remainingAmount: _remaining,
               status: status,
+              returnAmount: _totalReturnAmount,
+              roundOffAmount: _totalRoundOff,
             ),
             const SizedBox(height: 18),
 

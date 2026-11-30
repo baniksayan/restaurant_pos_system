@@ -43,6 +43,29 @@ class BillingProvider extends ChangeNotifier {
     return _billId;
   }
 
+  String? _billNumber;
+  final Map<String, String> _orderBillNumbers = {};
+
+  String? get billNumber => _billNumber;
+
+  /// Returns the generated bill number (e.g. "BL/UR/26-27/00063") scoped to [orderId].
+  String? getBillNumberForOrder(String? orderId) {
+    if (orderId == null || orderId.trim().isEmpty) {
+      return (_billOrderId == null || _billOrderId!.trim().isEmpty)
+          ? _billNumber
+          : null;
+    }
+    final clean = orderId.trim().toLowerCase();
+    final mapped = _orderBillNumbers[clean];
+    if (mapped != null && mapped.isNotEmpty) return mapped;
+    if (GuidHelper.areEqual(_billOrderId, orderId) &&
+        _billNumber != null &&
+        _billNumber!.isNotEmpty) {
+      return _billNumber;
+    }
+    return null;
+  }
+
   /// Returns the generated bill ID scoped strictly to [orderId] so that a
   /// bill generated for one party at a table never leaks to another party.
   String? getBillIdForOrder(String? orderId) {
@@ -84,14 +107,18 @@ class BillingProvider extends ChangeNotifier {
   void clearBillId({String? orderId}) {
     if (orderId != null && orderId.trim().isNotEmpty) {
       _orderBillIds.remove(orderId.trim().toLowerCase());
+      _orderBillNumbers.remove(orderId.trim().toLowerCase());
       if (GuidHelper.areEqual(_billOrderId, orderId)) {
         _billId = null;
+        _billNumber = null;
         _billOrderId = null;
       }
     } else {
       _billId = null;
+      _billNumber = null;
       _billOrderId = null;
       _orderBillIds.clear();
+      _orderBillNumbers.clear();
     }
     debugPrint('BillingProvider - Bill ID cleared (orderId: $orderId)');
     notifyListeners();
@@ -100,8 +127,10 @@ class BillingProvider extends ChangeNotifier {
   /// Wipes all in-memory state on logout.
   void reset() {
     _billId = null;
+    _billNumber = null;
     _billOrderId = null;
     _orderBillIds.clear();
+    _orderBillNumbers.clear();
     _customerPhone = null;
     _selectedPaymentMode = null;
     _paymentModes = [];
@@ -400,10 +429,14 @@ class BillingProvider extends ChangeNotifier {
 
         if (billResponse?.isSuccess == true) {
           _billId = billResponse!.data?.billId; // Store billId
+          _billNumber = billResponse.data?.generatedBillNo;
           _billOrderId = orderId;
           if (_billId != null && _billId!.isNotEmpty) {
             _orderBillIds[orderId.trim().toLowerCase()] = _billId!;
             await HiveService.saveOrderBillId(orderId, _billId!);
+          }
+          if (_billNumber != null && _billNumber!.isNotEmpty) {
+            _orderBillNumbers[orderId.trim().toLowerCase()] = _billNumber!;
           }
           final now = DateTime.now();
           if (_billId != null && _billId!.isNotEmpty) {
@@ -489,6 +522,7 @@ class BillingProvider extends ChangeNotifier {
 
         if (billResponse?.isSuccess == true) {
           _billId = billResponse!.data?.billId; // Store billId
+          _billNumber = billResponse.data?.generatedBillNo;
           _billOrderId = orderId;
           if (orderId != null &&
               orderId.isNotEmpty &&
@@ -496,6 +530,12 @@ class BillingProvider extends ChangeNotifier {
               _billId!.isNotEmpty) {
             _orderBillIds[orderId.trim().toLowerCase()] = _billId!;
             await HiveService.saveOrderBillId(orderId, _billId!);
+          }
+          if (orderId != null &&
+              orderId.isNotEmpty &&
+              _billNumber != null &&
+              _billNumber!.isNotEmpty) {
+            _orderBillNumbers[orderId.trim().toLowerCase()] = _billNumber!;
           }
           final now = DateTime.now();
           if (_billId != null && _billId!.isNotEmpty) {
@@ -562,7 +602,11 @@ class BillingProvider extends ChangeNotifier {
       String? realCustomerPhone;
       double realDiscountAmount = 0;
       List<receipt.PaymentDetail>? realPayments;
-      DateTime? realBillDate;
+      DateTime billTimestamp = DateTime.now();
+      if (_billId != null && _billId!.isNotEmpty) {
+        final savedTs = HiveService.getBillTimestamp(_billId!);
+        if (savedTs != null) billTimestamp = savedTs;
+      }
       List<Map<String, dynamic>>? pdfTaxBreakdown;
       receipt.BillDetailsData? realBillData;
 
@@ -579,10 +623,26 @@ class BillingProvider extends ChangeNotifier {
             realCompanyPhone = billData.companyDt.contactNo;
             realCompanyGstNo = billData.companyDt.gstNo;
 
-            pdfSubtotal = billData.billHeadDt.amountAfterDisc;
-            pdfTotal = billData.billHeadDt.effectivePayableAmount;
+            final serverSubtotal = billData.effectiveSubtotalAmount;
+            if (serverSubtotal > 0.004) {
+              pdfSubtotal = serverSubtotal;
+            }
+
+            final serverInclTax = billData.billHeadDt.billAmountInclTax;
+            final serverPayable = billData.billHeadDt.effectivePayableAmount;
+            if (serverInclTax > 0.004) {
+              pdfTotal = serverInclTax;
+            } else if (serverPayable > 0.004 &&
+                (billData.taxInf.isEmpty && gstAmount <= 0.004)) {
+              pdfTotal = serverPayable;
+            } else if (pdfTotal <= 0.004 && serverPayable > 0.004) {
+              pdfTotal = serverPayable;
+            }
+
             final realGst = pdfTotal - pdfSubtotal;
-            pdfGstAmount = realGst > 0 ? realGst : 0;
+            if (realGst > 0.004) {
+              pdfGstAmount = realGst;
+            }
 
             if (billData.taxInf.isNotEmpty) {
               final totalPct = billData.taxInf.fold<double>(
@@ -600,6 +660,12 @@ class BillingProvider extends ChangeNotifier {
             }
 
             realBillNo = billData.billHeadDt.billNo;
+            if (realBillNo.isNotEmpty) {
+              _billNumber = realBillNo;
+              if (orderId != null && orderId.isNotEmpty) {
+                _orderBillNumbers[orderId.trim().toLowerCase()] = realBillNo;
+              }
+            }
             realCustomerName = billData.billHeadDt.customerName;
             // Always display complete customer name (both First and Last name)
             if (fullCustName.isNotEmpty) {
@@ -618,7 +684,11 @@ class BillingProvider extends ChangeNotifier {
             realDiscountAmount =
                 billData.billHeadDt.discountAmnt + billData.billHeadDt.specDisAmt;
             realPayments = billData.paymentDetail;
-            realBillDate = billData.billHeadDt.parsedBillDate;
+            billTimestamp = billData.billHeadDt.resolveEffectiveBillDate(
+              billId: _billId,
+              orderNo: orderNumber,
+              fallback: billTimestamp,
+            );
           }
         } catch (e) {
           debugPrint(
@@ -640,8 +710,8 @@ class BillingProvider extends ChangeNotifier {
                     (o) => CartItem(
                       id: o.orderId,
                       name: o.itemName,
-                      price: o.itemPrice,
-                      quantity: o.orderQty.round(),
+                      price: o.effectiveUnitPrice,
+                      quantity: o.orderQty.round() > 0 ? o.orderQty.round() : 1,
                       tableId:
                           cartItems.isNotEmpty ? cartItems.first.tableId : '',
                       tableName:
@@ -656,7 +726,7 @@ class BillingProvider extends ChangeNotifier {
         tableId: cartItems.isNotEmpty ? cartItems.first.tableId : '',
         tableName: cartItems.isNotEmpty ? cartItems.first.tableName : '',
         orderNumber: orderNumber,
-        orderTime: realBillDate ?? DateTime.now(),
+        orderTime: billTimestamp,
         subtotal: pdfSubtotal,
         gstAmount: pdfGstAmount,
         total: pdfTotal,

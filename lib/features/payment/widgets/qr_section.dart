@@ -9,8 +9,14 @@ import 'package:restaurant_pos_system/core/utils/snackbar_helper.dart';
 class QRSection extends StatefulWidget {
   final double amount;
   final String orderNumber;
+  final String billId;
 
-  const QRSection({super.key, required this.amount, required this.orderNumber});
+  const QRSection({
+    super.key,
+    required this.amount,
+    required this.orderNumber,
+    this.billId = '',
+  });
 
   @override
   State<QRSection> createState() => _QRSectionState();
@@ -195,8 +201,13 @@ class _QRSectionState extends State<QRSection> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
 
-    final upiPayload =
-        'upi://pay?pa=$_upiId&pn=${Uri.encodeComponent(UpiStorageService.defaultMerchantName)}&am=${widget.amount}&cu=INR&tn=Order%20${widget.orderNumber}';
+    final upiPayload = UpiStorageService.buildUpiPaymentUri(
+      upiId: _upiId,
+      merchantName: UpiStorageService.defaultMerchantName,
+      amount: widget.amount,
+      billId: widget.billId,
+      orderNumber: widget.orderNumber,
+    );
 
     return Container(
       padding: const EdgeInsets.all(18),
@@ -281,6 +292,7 @@ class _QRSectionState extends State<QRSection> {
                             alignment: Alignment.center,
                             children: [
                               QrImageView(
+                                key: ValueKey<String>(upiPayload),
                                 data: upiPayload,
                                 version: QrVersions.auto,
                                 size: 210,

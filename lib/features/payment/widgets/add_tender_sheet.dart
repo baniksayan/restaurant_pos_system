@@ -12,25 +12,30 @@ import '../services/upi_storage_service.dart';
 class AddTenderSheet extends StatefulWidget {
   final double remaining;
   final String orderNumber;
+  final String billId;
 
   const AddTenderSheet({
     super.key,
     required this.remaining,
     this.orderNumber = '',
+    this.billId = '',
   });
 
   static Future<TenderLine?> show(
     BuildContext context,
     double remaining, {
     String orderNumber = '',
+    String billId = '',
   }) {
     return showModalBottomSheet<TenderLine>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (_) => AddTenderSheet(
         remaining: remaining,
         orderNumber: orderNumber,
+        billId: billId,
       ),
     );
   }
@@ -44,14 +49,23 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
   late final TextEditingController _amountController;
   final TextEditingController _refController = TextEditingController();
   String? _error;
+  bool _userEditedAmount = false;
   String _upiId = UpiStorageService.defaultUpiId;
   String _merchantName = UpiStorageService.defaultMerchantName;
+
+  double get _cashRoundedRemaining =>
+      CurrencyConstants.roundCashAmount(widget.remaining);
+
+  double get _effectiveRemaining =>
+      _method == 'cash' ? _cashRoundedRemaining : widget.remaining;
 
   @override
   void initState() {
     super.initState();
     _amountController = TextEditingController(
-      text: widget.remaining > 0 ? widget.remaining.toStringAsFixed(2) : '',
+      text: _effectiveRemaining > 0
+          ? _effectiveRemaining.toStringAsFixed(2)
+          : '',
     );
     _loadStoredUpi();
   }
@@ -76,38 +90,53 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
 
   double get _amount => double.tryParse(_amountController.text.trim()) ?? 0;
 
+  double get _effectiveInputAmount =>
+      _method == 'cash' ? CurrencyConstants.roundCashAmount(_amount) : _amount;
+
   int get _modeId => switch (_method) {
         'cash' => 1,
-        'card' => 2,
         'upi' => 3,
         _ => 1,
       };
 
   double get _appliedAmount {
     if (_method != 'cash') return _amount;
-    return _amount > widget.remaining ? widget.remaining : _amount;
+    final cashIn = _effectiveInputAmount;
+    return cashIn > _cashRoundedRemaining ? _cashRoundedRemaining : cashIn;
   }
 
-  double get _change =>
-      _method == 'cash' && _amount > widget.remaining
-          ? _amount - widget.remaining
-          : 0;
+  double get _roundOffAmount {
+    if (_method != 'cash') return 0.0;
+    if (_cashRoundedRemaining > 0 &&
+        _effectiveInputAmount >= _cashRoundedRemaining) {
+      return widget.remaining - _cashRoundedRemaining;
+    }
+    return 0.0;
+  }
+
+  double get _change {
+    if (_method != 'cash') return 0.0;
+    final diff = _effectiveInputAmount - _cashRoundedRemaining;
+    return diff > 0 ? CurrencyConstants.roundCashAmount(diff) : 0.0;
+  }
 
   String _generateUpiUri() {
     // Never generate UPI QR code for an amount higher than remaining due!
-    final effectiveAmount = (_amount > 0 && _amount <= widget.remaining)
+    // UPI mode preserves exact paise (no cash round-off).
+    final effectiveAmount = (_amount > 0 && _amount <= widget.remaining + 0.004)
         ? _amount
         : widget.remaining;
-    final encodedMerchant = Uri.encodeComponent(_merchantName);
-    final encodedNote = Uri.encodeComponent(
-      widget.orderNumber.isNotEmpty
-          ? 'Order ${widget.orderNumber}'
-          : 'Restaurant Order',
+    return UpiStorageService.buildUpiPaymentUri(
+      upiId: _upiId,
+      merchantName: _merchantName,
+      amount: effectiveAmount,
+      billId: widget.billId,
+      orderNumber: widget.orderNumber,
     );
-    return 'upi://pay?pa=$_upiId&pn=$encodedMerchant&am=${effectiveAmount.toStringAsFixed(2)}&cu=INR&tn=$encodedNote';
   }
 
   void _onAmountChanged(String val) {
+    _userEditedAmount = true;
     final amt = double.tryParse(val.trim()) ?? 0;
     setState(() {
       if (_method != 'cash' && amt > widget.remaining + 0.004) {
@@ -119,8 +148,8 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
     });
   }
 
-  void _submit() async {
-    final amount = _amount;
+  void _submit() {
+    final amount = _effectiveInputAmount;
     if (amount <= 0) {
       setState(() => _error = 'Enter a valid amount');
       return;
@@ -133,8 +162,7 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
       return;
     }
 
-    await HapticHelper.triggerFeedback();
-    if (!mounted) return;
+    HapticHelper.triggerFeedback();
 
     Navigator.of(context).pop(
       TenderLine(
@@ -143,6 +171,7 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
         amount: _appliedAmount,
         refId: _refController.text.trim(),
         cashTendered: _method == 'cash' ? amount : 0,
+        roundOffAmount: _roundOffAmount,
         createdAt: DateTime.now(),
       ),
     );
@@ -150,18 +179,31 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
 
   @override
   Widget build(BuildContext context) {
-    final bottom = MediaQuery.viewInsetsOf(context).bottom;
+    final mq = MediaQuery.of(context);
+    final keyboardBottom = mq.viewInsets.bottom;
+    final navBarBottom = mq.viewPadding.bottom;
+    final bottomPadding = keyboardBottom > 0 ? keyboardBottom : navBarBottom;
+    final availableHeight =
+        mq.size.height - mq.viewPadding.top - keyboardBottom - 16;
+    final maxSheetHeight = availableHeight < 280
+        ? mq.size.height * 0.92
+        : availableHeight.clamp(280.0, mq.size.height * 0.90);
 
-    return Padding(
-      padding: EdgeInsets.only(bottom: bottom),
-      child: Container(
-        decoration: const BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-        ),
-        padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
-        child: SingleChildScrollView(
-          child: Column(
+    return SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: EdgeInsets.only(bottom: bottomPadding),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxSheetHeight),
+          child: Container(
+            decoration: const BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+            ),
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 20),
+            child: SingleChildScrollView(
+              physics: const ClampingScrollPhysics(),
+              child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -225,7 +267,7 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
                     ),
                     const Spacer(),
                     Text(
-                      widget.remaining.toCurrency(),
+                      _effectiveRemaining.toCurrency(),
                       style: const TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w900,
@@ -237,12 +279,10 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
               ),
               const SizedBox(height: 16),
 
-              // Payment Method Selectors (Cash, Card, UPI)
+              // Payment Method Selectors (Cash, UPI)
               Row(
                 children: [
                   _methodTile('cash', 'Cash', Icons.account_balance_wallet_outlined),
-                  const SizedBox(width: 10),
-                  _methodTile('card', 'Card', Icons.credit_card_rounded),
                   const SizedBox(width: 10),
                   _methodTile('upi', 'UPI', Icons.qr_code_2_rounded),
                 ],
@@ -290,6 +330,7 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
                           ],
                         ),
                         child: QrImageView(
+                          key: ValueKey<String>(_generateUpiUri()),
                           data: _generateUpiUri(),
                           version: QrVersions.auto,
                           size: 160,
@@ -489,7 +530,7 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
               SizedBox(
                 height: 48,
                 child: ElevatedButton.icon(
-                  onPressed: (_amount > 0 &&
+                  onPressed: (_effectiveInputAmount > 0 &&
                           (_method == 'cash' ||
                               _amount <= widget.remaining + 0.004))
                       ? _submit
@@ -520,6 +561,8 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
           ),
         ),
       ),
+        ),
+      ),
     );
   }
 
@@ -529,7 +572,17 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
       child: InkWell(
         onTap: () {
           setState(() {
+            final currentAmt = _amount;
+            final matchesAutoValue = !_userEditedAmount ||
+                (currentAmt - widget.remaining).abs() <= 0.004 ||
+                (currentAmt - _cashRoundedRemaining).abs() <= 0.004;
             _method = value;
+            if (matchesAutoValue) {
+              _userEditedAmount = false;
+              _amountController.text = _effectiveRemaining > 0
+                  ? _effectiveRemaining.toStringAsFixed(2)
+                  : '';
+            }
             if (value != 'cash' && _amount > widget.remaining + 0.004) {
               _error =
                   'Cannot exceed ${widget.remaining.toCurrency()} on ${value.toUpperCase()}';

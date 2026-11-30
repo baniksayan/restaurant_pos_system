@@ -839,11 +839,20 @@ class TableProvider extends ChangeNotifier {
 
               final imageUrl = item.imageThumbUrl ?? item.imageUrl;
 
+              final qty = (item.productQty != null && item.productQty! > 0)
+                  ? item.productQty!
+                  : 1;
+              final unitPrice = (item.itemPrice != null && item.itemPrice! > 0.004)
+                  ? item.itemPrice
+                  : ((item.totPrice != null && item.totPrice! > 0.004)
+                      ? item.totPrice! / qty
+                      : item.itemPrice);
+
               return <String, dynamic>{
                 'productId': item.productId,
                 'productName': item.productName,
                 'quantity': item.productQty,
-                'price': item.itemPrice,
+                'price': unitPrice,
                 'totalPrice': item.totPrice,
                 'imageUrl': imageUrl,
                 'imageThumbUrl': imageUrl,

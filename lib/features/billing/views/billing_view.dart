@@ -337,6 +337,8 @@ class _BillingPageState extends State<BillingPage> {
                 billBytes: billBytes,
                 onBillGenerated: widget.onBillGenerated,
                 tableId: widget.tableId,
+                billId: billingProvider.billId,
+                billNumber: billingProvider.billNumber,
               ),
         );
       }

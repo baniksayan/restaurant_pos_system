@@ -184,10 +184,6 @@ class _KitchenNoteDialogState extends State<KitchenNoteDialog> {
 
                                       // Multi-line Text Area
                                       _buildNoteInputField(isDark),
-                                      const SizedBox(height: 14),
-
-                                      // Info Callout Banner
-                                      _buildInfoCallout(isDark),
                                     ],
                                   ),
                                 ),
@@ -453,49 +449,6 @@ class _KitchenNoteDialogState extends State<KitchenNoteDialog> {
             borderSide: const BorderSide(color: AppColors.accent, width: 1.5),
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildInfoCallout(bool isDark) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: isDark
-            ? Colors.white.withValues(alpha: 0.04)
-            : AppColors.primary.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : AppColors.primary.withValues(alpha: 0.15),
-          width: 1.2,
-        ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          const Padding(
-            padding: EdgeInsets.only(top: 1),
-            child: Icon(
-              Icons.print_rounded,
-              size: 15,
-              color: AppColors.primary,
-            ),
-          ),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'This note is printed at the top of the KOT and displayed on the Chef screen.',
-              style: TextStyle(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w500,
-                color: isDark ? const Color(0xFFCBD5E1) : AppColors.textSecondary,
-                height: 1.3,
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }

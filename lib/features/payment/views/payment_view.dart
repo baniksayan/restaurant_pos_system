@@ -30,6 +30,7 @@ class PaymentPage extends StatefulWidget {
   final VoidCallback? onPaymentCompleted;
   final String? tableId;
   final String? billId;
+  final String? billNumber;
 
   /// Whether this payment closes out the whole order. Defaults to true.
   final bool isFinalSettlement;
@@ -42,6 +43,7 @@ class PaymentPage extends StatefulWidget {
     this.onPaymentCompleted,
     this.tableId,
     this.billId,
+    this.billNumber,
     this.isFinalSettlement = true,
   });
 
@@ -59,6 +61,7 @@ class _PaymentPageState extends State<PaymentPage>
   String? _fetchedOrderId;
   String? _fetchedChannelName;
   String? _fetchedBillId;
+  String? _fetchedBillNumber;
   double? _actualBillAmount;
   final List<String> _associatedOrderIds = [];
 
@@ -111,6 +114,10 @@ class _PaymentPageState extends State<PaymentPage>
             _fetchedBillId = data.billId;
             effectiveBillId ??= data.billId;
           }
+          if (data.generatedBillNo != null &&
+              data.generatedBillNo!.trim().isNotEmpty) {
+            _fetchedBillNumber = data.generatedBillNo!.trim();
+          }
 
           if (data.orderDetailList != null &&
               data.orderDetailList!.isNotEmpty) {
@@ -138,6 +145,10 @@ class _PaymentPageState extends State<PaymentPage>
         if (billDetails != null &&
             billDetails.isSuccess &&
             billDetails.data != null) {
+          final fetchedNo = billDetails.data!.billHeadDt.billNo.trim();
+          if (fetchedNo.isNotEmpty) {
+            _fetchedBillNumber = fetchedNo;
+          }
           final billAmt = billDetails.data!.billHeadDt.effectivePayableAmount;
           if (billAmt > 0) {
             _actualBillAmount = billAmt;
@@ -279,9 +290,13 @@ class _PaymentPageState extends State<PaymentPage>
     return due > 0 ? due : 0.0;
   }
 
-  /// Sum of tenders staged in this session.
+  /// Sum of tenders staged in this session (actual cash/UPI paid).
   double get _stagedTotal =>
       _tenders.fold(0.0, (sum, t) => sum + t.amount);
+
+  /// Sum of cash round-off adjustments across staged tenders.
+  double get _totalRoundOff =>
+      _tenders.fold(0.0, (sum, t) => sum + t.roundOffAmount);
 
   /// Total cash change to return to customer across staged tenders.
   double get totalReturnAmount =>
@@ -290,10 +305,13 @@ class _PaymentPageState extends State<PaymentPage>
   /// Total amount paid (previously recorded + staged).
   double get _totalPaid => _alreadyPaidAmount + _stagedTotal;
 
-  /// Remaining balance after considering staged tenders.
+  /// Total bill obligation covered (paid + cash round-off adjustments).
+  double get _totalCovered => _totalPaid + _totalRoundOff;
+
+  /// Remaining balance after considering staged tenders and cash round-off.
   double get _remainingAfterStaged {
-    final left = billTotalAmount - _totalPaid;
-    return left > 0 ? left : 0.0;
+    final left = billTotalAmount - _totalCovered;
+    return left > 0.004 ? left : 0.0;
   }
 
   /// Whether all dues are covered.
@@ -303,7 +321,7 @@ class _PaymentPageState extends State<PaymentPage>
       _savedSettled || (_alreadyPaidAmount >= billTotalAmount - 0.004 && billTotalAmount > 0);
 
   PaymentStatusState get _currentStatus {
-    if (_isAlreadySettled || _fullySettled || (billTotalAmount > 0 && _totalPaid >= billTotalAmount - 0.004)) {
+    if (_isAlreadySettled || _fullySettled || (billTotalAmount > 0 && _totalCovered >= billTotalAmount - 0.004)) {
       return PaymentStatusState.paidInFull;
     }
     if (_totalPaid > 0.004) {
@@ -316,6 +334,49 @@ class _PaymentPageState extends State<PaymentPage>
     final explicit = GuidHelper.orNull(widget.billId);
     if (explicit != null) return explicit;
     return GuidHelper.orNull(_fetchedBillId);
+  }
+
+  String get displayBillId {
+    if (_fetchedBillNumber != null && _fetchedBillNumber!.trim().isNotEmpty) {
+      return _fetchedBillNumber!.trim();
+    }
+    if (widget.billNumber != null && widget.billNumber!.trim().isNotEmpty) {
+      return widget.billNumber!.trim();
+    }
+    try {
+      final bp = Provider.of<BillingProvider>(context, listen: false);
+      final scopedNo = bp.getBillNumberForOrder(effectiveOrderId);
+      if (scopedNo != null && scopedNo.trim().isNotEmpty) {
+        return scopedNo.trim();
+      }
+    } catch (_) {}
+    final bId = effectiveBillId;
+    if (bId != null && bId.trim().isNotEmpty) {
+      return bId.trim();
+    }
+    return currentOrderNumber.isNotEmpty
+        ? currentOrderNumber
+        : (widget.orderId ?? '');
+  }
+
+  bool get hasBillContext {
+    if (_fetchedBillNumber != null && _fetchedBillNumber!.trim().isNotEmpty) {
+      return true;
+    }
+    if (widget.billNumber != null && widget.billNumber!.trim().isNotEmpty) {
+      return true;
+    }
+    if (effectiveBillId != null && effectiveBillId!.trim().isNotEmpty) {
+      return true;
+    }
+    try {
+      final bp = Provider.of<BillingProvider>(context, listen: false);
+      final scopedId = bp.getBillIdForOrder(effectiveOrderId);
+      if (scopedId != null && scopedId.trim().isNotEmpty) return true;
+      final scopedNo = bp.getBillNumberForOrder(effectiveOrderId);
+      if (scopedNo != null && scopedNo.trim().isNotEmpty) return true;
+    } catch (_) {}
+    return false;
   }
 
   @override
@@ -385,7 +446,9 @@ class _PaymentPageState extends State<PaymentPage>
                       border: Border.all(color: const Color(0xFFE2E8F0), width: 1),
                     ),
                     child: Text(
-                      'Order #${currentOrderNumber.isNotEmpty ? currentOrderNumber : (widget.orderId ?? '')}',
+                      hasBillContext
+                          ? 'Bill ID: $displayBillId'
+                          : 'Order #${currentOrderNumber.isNotEmpty ? currentOrderNumber : (widget.orderId ?? '')}',
                       style: const TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w700,
@@ -422,6 +485,7 @@ class _PaymentPageState extends State<PaymentPage>
                       remainingAmount: _remainingAfterStaged,
                       status: currentStatus,
                       returnAmount: totalReturnAmount,
+                      roundOffAmount: _totalRoundOff,
                     ),
                     const SizedBox(height: 18),
 
@@ -586,6 +650,7 @@ class _PaymentPageState extends State<PaymentPage>
       context,
       _remainingAfterStaged,
       orderNumber: currentOrderNumber,
+      billId: hasBillContext ? displayBillId : '',
     );
     if (tender == null || !mounted) return;
 
@@ -649,7 +714,7 @@ class _PaymentPageState extends State<PaymentPage>
 
         final isFullyPaidNow = billTotalAmount > 0.004 &&
             (_remainingAfterStaged <= 0.004 ||
-                (_alreadyPaidAmount + _stagedTotal >= billTotalAmount - 0.004));
+                (_totalCovered >= billTotalAmount - 0.004));
 
         final double paidThisSession = _stagedTotal;
         final double returnThisSession = totalReturnAmount;
@@ -916,20 +981,25 @@ class _PaymentPageState extends State<PaymentPage>
                           Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              const Text(
-                                'Order',
-                                style: TextStyle(
+                              Text(
+                                hasBillContext ? 'Bill ID' : 'Order',
+                                style: const TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w500,
                                   color: Color(0xFF64748B),
                                 ),
                               ),
-                              Text(
-                                '#$currentOrderNumber',
-                                style: const TextStyle(
-                                  fontSize: 13.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: Color(0xFF0F172A),
+                              Flexible(
+                                child: Text(
+                                  hasBillContext
+                                      ? displayBillId
+                                      : '#$currentOrderNumber',
+                                  textAlign: TextAlign.end,
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF0F172A),
+                                  ),
                                 ),
                               ),
                             ],

@@ -49,4 +49,25 @@ class UpiStorageService {
       return false;
     }
   }
+
+  /// Builds the `upi://pay?...` URI used in QR codes, putting the Bill ID
+  /// in the `tn` note so UPI apps display Bill ID instead of Order ID.
+  static String buildUpiPaymentUri({
+    required String upiId,
+    required String merchantName,
+    required double amount,
+    String billId = '',
+    String orderNumber = '',
+  }) {
+    final encodedMerchant = Uri.encodeComponent(
+      merchantName.trim().isNotEmpty ? merchantName.trim() : defaultMerchantName,
+    );
+    final cleanBillId = billId.trim();
+    final cleanOrder = orderNumber.trim();
+    final noteText = cleanBillId.isNotEmpty
+        ? 'Bill ID $cleanBillId'
+        : (cleanOrder.isNotEmpty ? 'Bill ID $cleanOrder' : 'Restaurant Bill');
+    final encodedNote = Uri.encodeComponent(noteText);
+    return 'upi://pay?pa=${upiId.trim()}&pn=$encodedMerchant&am=${amount.toStringAsFixed(2)}&cu=INR&tn=$encodedNote';
+  }
 }

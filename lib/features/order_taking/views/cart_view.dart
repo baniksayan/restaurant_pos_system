@@ -1342,6 +1342,8 @@ class _CartViewState extends State<CartView> {
     final billId =
         (orderId != null ? tableProvider.getBillId(orderId) : null) ??
         billingProvider.getBillIdForOrder(orderId);
+    final billNumber =
+        orderId != null ? billingProvider.getBillNumberForOrder(orderId) : null;
 
     final taxProvider = Provider.of<TaxProvider>(context, listen: false);
     final totalAmount = cartProvider.totalAmount +
@@ -1360,6 +1362,7 @@ class _CartViewState extends State<CartView> {
               totalAmount: totalAmount,
               tableId: widget.tableId,
               billId: billId,
+              billNumber: billNumber,
               isFinalSettlement: true,
               onPaymentCompleted: () {
                 cartProvider.clearCart();

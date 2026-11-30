@@ -18,6 +18,7 @@ class PaymentBreakdownCard extends StatelessWidget {
   final double remainingAmount;
   final PaymentStatusState status;
   final double returnAmount;
+  final double roundOffAmount;
 
   const PaymentBreakdownCard({
     super.key,
@@ -26,6 +27,7 @@ class PaymentBreakdownCard extends StatelessWidget {
     required this.remainingAmount,
     required this.status,
     this.returnAmount = 0.0,
+    this.roundOffAmount = 0.0,
   });
 
   @override
@@ -49,6 +51,16 @@ class PaymentBreakdownCard extends StatelessWidget {
           label: 'Total Amount',
           value: totalAmount.toCurrency(),
         ),
+        if (roundOffAmount.abs() > 0.004) ...[
+          const AppBreakdownItem.divider(),
+          AppBreakdownItem(
+            icon: Icons.tune_rounded,
+            label: 'Cash Round Off',
+            value: roundOffAmount > 0
+                ? '-${roundOffAmount.toCurrency()}'
+                : '+${roundOffAmount.abs().toCurrency()}',
+          ),
+        ],
         const AppBreakdownItem.divider(),
         AppBreakdownItem(
           icon: Icons.account_balance_wallet_outlined,

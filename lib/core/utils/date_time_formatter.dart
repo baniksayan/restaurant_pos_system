@@ -35,6 +35,13 @@ class DateTimeFormatter {
     }
   }
 
+  /// Returns true only when [dateTime] carries a non-midnight clock time.
+  static bool hasTime(DateTime? dateTime) {
+    if (dateTime == null) return false;
+    final dt = dateTime.isUtc ? dateTime.toLocal() : dateTime;
+    return dt.hour != 0 || dt.minute != 0 || dt.second != 0;
+  }
+
   /// Format date as DD/MM/YYYY
   static String formatDate(DateTime dateTime) {
     final dt = dateTime.isUtc ? dateTime.toLocal() : dateTime;
@@ -74,17 +81,24 @@ class DateTimeFormatter {
     if (text.isEmpty || text == 'null') return null;
 
     // 1. Check for dd/MM/yyyy or dd-MM-yyyy format:
-    // e.g. "10/11/2026, 11:30:00", "10/11/2026 11:30:00", "10-11-2026"
+    // e.g. "10/11/2026, 11:30:00", "10/11/2026 11:30:00", "10-11-2026", "30/11/2026 2:15 PM"
     final dmyMatch = RegExp(
-      r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?',
+      r'^(\d{1,2})[/-](\d{1,2})[/-](\d{4})(?:,?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?',
+      caseSensitive: false,
     ).firstMatch(text);
     if (dmyMatch != null) {
       final day = int.parse(dmyMatch.group(1)!);
       final month = int.parse(dmyMatch.group(2)!);
       final year = int.parse(dmyMatch.group(3)!);
-      final hour = int.tryParse(dmyMatch.group(4) ?? '0') ?? 0;
+      var hour = int.tryParse(dmyMatch.group(4) ?? '0') ?? 0;
       final minute = int.tryParse(dmyMatch.group(5) ?? '0') ?? 0;
       final second = int.tryParse(dmyMatch.group(6) ?? '0') ?? 0;
+      final meridiem = dmyMatch.group(7)?.toUpperCase();
+      if (meridiem == 'PM' && hour < 12) {
+        hour += 12;
+      } else if (meridiem == 'AM' && hour == 12) {
+        hour = 0;
+      }
       return DateTime(year, month, day, hour, minute, second);
     }
 

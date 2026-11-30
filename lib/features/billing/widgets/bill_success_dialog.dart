@@ -31,8 +31,12 @@ class BillSuccessDialog extends StatelessWidget {
   final int remainingUnbilledCount;
   final bool paidAtCheckout;
   final double paidAmount;
+  final double roundOffAmount;
   final String? tableName;
   final String? orderType;
+  final String? billId;
+  final String? billNumber;
+  final DateTime? billDate;
 
   const BillSuccessDialog({
     super.key,
@@ -46,18 +50,27 @@ class BillSuccessDialog extends StatelessWidget {
     this.remainingUnbilledCount = 0,
     this.paidAtCheckout = false,
     this.paidAmount = 0.0,
+    this.roundOffAmount = 0.0,
     this.tableName,
     this.orderType,
+    this.billId,
+    this.billNumber,
+    this.billDate,
   });
 
   double get effectivePaidAmount =>
       paidAmount > 0 ? paidAmount : (paidAtCheckout ? total : 0.0);
 
+  double get effectiveSettledAmount => effectivePaidAmount + roundOffAmount;
+
   double get remainingDue =>
-      (total - effectivePaidAmount) > 0.004 ? (total - effectivePaidAmount) : 0.0;
+      (total - effectiveSettledAmount) > 0.004
+          ? (total - effectiveSettledAmount)
+          : 0.0;
 
   bool get isFullyPaid =>
-      total > 0 ? (effectivePaidAmount >= total - 0.004) : paidAtCheckout;
+      paidAtCheckout ||
+      (total > 0 ? (effectiveSettledAmount >= total - 0.004) : false);
 
   bool get isPartiallyPaid => effectivePaidAmount > 0.004 && !isFullyPaid;
 
@@ -67,6 +80,45 @@ class BillSuccessDialog extends StatelessWidget {
     final clean = orderNumber.trim();
     if (clean.isEmpty) return 'OD/0001';
     return clean.startsWith('#') ? clean.substring(1) : clean;
+  }
+
+  String _resolveBillId(BuildContext context) {
+    if (billNumber != null && billNumber!.trim().isNotEmpty) {
+      final clean = billNumber!.trim();
+      return clean.startsWith('#') ? clean.substring(1) : clean;
+    }
+    if (billId != null && billId!.trim().isNotEmpty) {
+      final clean = billId!.trim();
+      return clean.startsWith('#') ? clean.substring(1) : clean;
+    }
+    try {
+      final billingProvider = Provider.of<BillingProvider>(
+        context,
+        listen: false,
+      );
+      final bNo =
+          billingProvider.getBillNumberForOrder(orderId) ??
+          billingProvider.billNumber;
+      if (bNo != null && bNo.trim().isNotEmpty) {
+        final clean = bNo.trim();
+        return clean.startsWith('#') ? clean.substring(1) : clean;
+      }
+      final bId =
+          billingProvider.getBillIdForOrder(orderId) ??
+          billingProvider.billId;
+      if (bId != null && bId.trim().isNotEmpty) {
+        final clean = bId.trim();
+        return clean.startsWith('#') ? clean.substring(1) : clean;
+      }
+    } catch (_) {}
+    if (orderId != null && orderId!.isNotEmpty) {
+      final saved = HiveService.getOrderBillId(orderId!);
+      if (saved != null && saved.trim().isNotEmpty) {
+        final clean = saved.trim();
+        return clean.startsWith('#') ? clean.substring(1) : clean;
+      }
+    }
+    return _displayOrderNo;
   }
 
   String _resolveTableName(BuildContext context) {
@@ -91,19 +143,40 @@ class BillSuccessDialog extends StatelessWidget {
     return 'Dine In';
   }
 
-  String _formatDateTime() {
-    final now = DateTime.now();
+  DateTime get _effectiveDateTime => billDate ?? DateTime.now();
+
+  String _formatDate() {
+    final dt = _effectiveDateTime;
     final months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
     ];
-    final day = now.day;
-    final month = months[now.month - 1];
-    final year = now.year;
-    final hour = now.hour % 12 == 0 ? 12 : now.hour % 12;
-    final minute = now.minute.toString().padLeft(2, '0');
-    final ampm = now.hour >= 12 ? 'PM' : 'AM';
-    return '$day $month $year, ${hour.toString().padLeft(2, '0')}:$minute $ampm';
+    final day = dt.day;
+    final month = months[dt.month - 1];
+    final year = dt.year;
+    return '$day $month $year';
+  }
+
+  String _formatTime() {
+    final dt = _effectiveDateTime;
+    final hour = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+    final minute = dt.minute.toString().padLeft(2, '0');
+    final ampm = dt.hour >= 12 ? 'PM' : 'AM';
+    return '${hour.toString().padLeft(2, '0')}:$minute $ampm';
+  }
+
+  String _formatDateTime() {
+    return '${_formatDate()}, ${_formatTime()}';
   }
 
   @override
@@ -204,7 +277,6 @@ class BillSuccessDialog extends StatelessWidget {
   Widget _buildPendingContent(BuildContext context) {
     final resolvedOrderType = _resolveOrderType();
     final resolvedTableName = _resolveTableName(context);
-    final formattedDateTime = _formatDateTime();
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -222,81 +294,96 @@ class BillSuccessDialog extends StatelessWidget {
           ),
           child: Row(
             children: [
-              // Orange receipt icon avatar
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [Color(0xFFF59E0B), Color(0xFFD97706)],
-                  ),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.receipt_rounded,
-                  size: 19,
-                  color: Colors.white,
-                ),
-              ),
-              const SizedBox(width: 10),
-
-              const Text(
-                'Bill Status',
-                style: TextStyle(
-                  fontSize: 16.5,
-                  fontWeight: FontWeight.w800,
-                  color: Color(0xFF0F172A),
-                  letterSpacing: -0.2,
-                ),
-              ),
-              const SizedBox(width: 8),
-
-              // BILLED · UNPAID Pill Badge
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 3.5,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFEF3C7),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: const Color(0xFFFDE68A),
-                    width: 1,
-                  ),
-                ),
+              Expanded(
                 child: Row(
-                  mainAxisSize: MainAxisSize.min,
                   children: [
+                    // Orange receipt icon avatar
                     Container(
-                      width: 5.5,
-                      height: 5.5,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFFD97706),
-                        shape: BoxShape.circle,
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [Color(0xFFF59E0B), Color(0xFFD97706)],
+                        ),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Icons.receipt_rounded,
+                        size: 19,
+                        color: Colors.white,
                       ),
                     ),
-                    const SizedBox(width: 4.5),
+                    const SizedBox(width: 10),
+
                     const Text(
-                      'BILLED · UNPAID',
+                      'Bill Status',
                       style: TextStyle(
-                        fontSize: 10,
+                        fontSize: 16.5,
                         fontWeight: FontWeight.w800,
-                        color: Color(0xFFB45309),
-                        letterSpacing: 0.3,
+                        color: Color(0xFF0F172A),
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+
+                    // BILLED · UNPAID Pill Badge
+                    Flexible(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF3C7),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: const Color(0xFFFDE68A),
+                            width: 1,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 5.5,
+                              height: 5.5,
+                              decoration: const BoxDecoration(
+                                color: Color(0xFFD97706),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 4.5),
+                            const Flexible(
+                              child: Text(
+                                'BILLED · UNPAID',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFFB45309),
+                                  letterSpacing: 0.2,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
 
-              const Spacer(),
+              const SizedBox(width: 8),
 
               // Close (X) button
               IconButton(
                 icon: const Icon(Icons.close_rounded, size: 18),
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                padding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
                 onPressed: () async {
                   await HapticHelper.triggerFeedback();
                   if (!context.mounted) return;
@@ -307,6 +394,7 @@ class BillSuccessDialog extends StatelessWidget {
                   foregroundColor: const Color(0xFF64748B),
                   padding: const EdgeInsets.all(6),
                   minimumSize: const Size(32, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
               ),
             ],
@@ -351,9 +439,9 @@ class BillSuccessDialog extends StatelessWidget {
               ),
               const SizedBox(height: 14),
 
-              // Title
+              // Title: Only "Payment Pending"
               const Text(
-                'Payment Pending (Pay Later)',
+                'Payment Pending',
                 style: TextStyle(
                   fontSize: 19,
                   fontWeight: FontWeight.w800,
@@ -362,65 +450,13 @@ class BillSuccessDialog extends StatelessWidget {
                 ),
                 textAlign: TextAlign.center,
               ),
-              const SizedBox(height: 8),
-
-              // Pill: Customer will pay this bill later.
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 5,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFF7ED),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: const Color(0xFFFED7AA),
-                    width: 1,
-                  ),
-                ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.calendar_today_rounded,
-                      size: 13,
-                      color: Color(0xFFC2410C),
-                    ),
-                    SizedBox(width: 6),
-                    Text(
-                      'Customer will pay this bill later.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF9A3412),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 8),
-
-              // Subtitle
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 24),
-                child: Text(
-                  'This bill has been generated, but the payment is not collected yet.',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                    color: Color(0xFF64748B),
-                    height: 1.3,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              ),
             ],
           ),
         ),
 
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
 
-        // ── Details Card (2x2 Grid) ──
+        // ── Details Card (Grid) ──
         Container(
           margin: const EdgeInsets.symmetric(horizontal: 18),
           padding: const EdgeInsets.all(14),
@@ -434,14 +470,25 @@ class BillSuccessDialog extends StatelessWidget {
           ),
           child: Column(
             children: [
-              // Row 1: Order ID (Left) & Order Type (Right)
+              // Row 1: Bill ID (Full Width)
+              _buildFullWidthGridCell(
+                context: context,
+                icon: Icons.receipt_long_outlined,
+                label: 'Bill ID',
+                value: _resolveBillId(context),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 10),
+                child: Divider(height: 1, color: Color(0xFFE2E8F0)),
+              ),
+              // Row 2: Table (Left) & Order Type (Right)
               Row(
                 children: [
                   Expanded(
                     child: _buildGridCell(
-                      icon: Icons.receipt_long_outlined,
-                      label: 'Order ID',
-                      value: _displayOrderNo,
+                      icon: Icons.table_restaurant_outlined,
+                      label: 'Table',
+                      value: resolvedTableName,
                     ),
                   ),
                   Container(
@@ -463,14 +510,14 @@ class BillSuccessDialog extends StatelessWidget {
                 padding: EdgeInsets.symmetric(vertical: 10),
                 child: Divider(height: 1, color: Color(0xFFE2E8F0)),
               ),
-              // Row 2: Table (Left) & Bill Date & Time (Right)
+              // Row 3: Bill Date (Left) & Bill Time (Right)
               Row(
                 children: [
                   Expanded(
                     child: _buildGridCell(
-                      icon: Icons.table_restaurant_outlined,
-                      label: 'Table',
-                      value: resolvedTableName,
+                      icon: Icons.calendar_today_outlined,
+                      label: 'Bill Date',
+                      value: _formatDate(),
                     ),
                   ),
                   Container(
@@ -481,9 +528,9 @@ class BillSuccessDialog extends StatelessWidget {
                   const SizedBox(width: 12),
                   Expanded(
                     child: _buildGridCell(
-                      icon: Icons.calendar_month_outlined,
-                      label: 'Bill Date & Time',
-                      value: formattedDateTime,
+                      icon: Icons.access_time_rounded,
+                      label: 'Bill Time',
+                      value: _formatTime(),
                     ),
                   ),
                 ],
@@ -494,7 +541,7 @@ class BillSuccessDialog extends StatelessWidget {
 
         const SizedBox(height: 12),
 
-        // ── Amount & Payment Status Card ──
+        // ── Amount Card ──
         Container(
           margin: const EdgeInsets.symmetric(horizontal: 18),
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
@@ -506,104 +553,26 @@ class BillSuccessDialog extends StatelessWidget {
               width: 1.2,
             ),
           ),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // Left: Total Bill Amount (Due)
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Total Bill Amount (Due)',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFF78350F),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      total.toCurrency(),
-                      style: const TextStyle(
-                        fontSize: 26,
-                        fontWeight: FontWeight.w900,
-                        color: Color(0xFF92400E),
-                        letterSpacing: -0.5,
-                      ),
-                    ),
-                  ],
+              const Text(
+                'Total Bill Amount (Due)',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: Color(0xFF78350F),
                 ),
               ),
-
-              // Vertical Divider
-              Container(
-                width: 1,
-                height: 42,
-                color: const Color(0xFFFDE68A),
-              ),
-              const SizedBox(width: 16),
-
-              // Right: Payment Status
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        Icons.payments_outlined,
-                        size: 15,
-                        color: Color(0xFF78350F),
-                      ),
-                      SizedBox(width: 4),
-                      Text(
-                        'Payment Status',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: Color(0xFF78350F),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 3.5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFFEF3C7),
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(
-                        color: const Color(0xFFFDE68A),
-                        width: 1,
-                      ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 6,
-                          height: 6,
-                          decoration: const BoxDecoration(
-                            color: Color(0xFFD97706),
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                        const Text(
-                          'Pending',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFFB45309),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
+              const SizedBox(height: 4),
+              Text(
+                total.toCurrency(),
+                style: const TextStyle(
+                  fontSize: 28,
+                  fontWeight: FontWeight.w900,
+                  color: Color(0xFF92400E),
+                  letterSpacing: -0.5,
+                ),
               ),
             ],
           ),
@@ -693,6 +662,63 @@ class BillSuccessDialog extends StatelessWidget {
     );
   }
 
+  Widget _buildFullWidthGridCell({
+    required BuildContext context,
+    required IconData icon,
+    required String label,
+    required String value,
+  }) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        Icon(icon, size: 18, color: const Color(0xFF64748B)),
+        const SizedBox(width: 8),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF64748B),
+                ),
+              ),
+              const SizedBox(height: 1.5),
+              Text(
+                value,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF0F172A),
+                ),
+                softWrap: true,
+              ),
+            ],
+          ),
+        ),
+        InkWell(
+          onTap: () {
+            Clipboard.setData(ClipboardData(text: value));
+            HapticHelper.triggerFeedback();
+            AppSnackBar.showSuccess(context, '$label copied');
+          },
+          borderRadius: BorderRadius.circular(6),
+          child: const Padding(
+            padding: EdgeInsets.all(4.0),
+            child: Icon(
+              Icons.copy_rounded,
+              size: 15,
+              color: Color(0xFF94A3B8),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   Widget _buildGridCell({
     required IconData icon,
     required String label,
@@ -724,8 +750,7 @@ class BillSuccessDialog extends StatelessWidget {
                   fontWeight: FontWeight.w700,
                   color: Color(0xFF0F172A),
                 ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                softWrap: true,
               ),
             ],
           ),
@@ -740,7 +765,6 @@ class BillSuccessDialog extends StatelessWidget {
   Widget _buildPartialPaidContent(BuildContext context) {
     final resolvedOrderType = _resolveOrderType();
     final resolvedTableName = _resolveTableName(context);
-    final formattedDateTime = _formatDateTime();
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -758,87 +782,96 @@ class BillSuccessDialog extends StatelessWidget {
           ),
           child: Row(
             children: [
-              // Amber receipt icon avatar
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [Color(0xFFF59E0B), Color(0xFFD97706)],
-                  ),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Icons.receipt_rounded,
-                  size: 19,
-                  color: Colors.white,
-                ),
-              ),
-              const SizedBox(width: 10),
-
-              const Text(
-                'Bill Status',
-                style: TextStyle(
-                  fontSize: 16.5,
-                  fontWeight: FontWeight.w800,
-                  color: Color(0xFF0F172A),
-                  letterSpacing: -0.2,
-                ),
-              ),
-              const SizedBox(width: 8),
-
-              // PARTIALLY PAID Pill Badge
-              Flexible(
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 3.5,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFEF3C7),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(
-                      color: const Color(0xFFFDE68A),
-                      width: 1,
+              Expanded(
+                child: Row(
+                  children: [
+                    // Amber receipt icon avatar
+                    Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [Color(0xFFF59E0B), Color(0xFFD97706)],
+                        ),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Icon(
+                        Icons.receipt_rounded,
+                        size: 19,
+                        color: Colors.white,
+                      ),
                     ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 5.5,
-                        height: 5.5,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFD97706),
-                          shape: BoxShape.circle,
-                        ),
+                    const SizedBox(width: 10),
+
+                    const Text(
+                      'Bill Status',
+                      style: TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w800,
+                        color: Color(0xFF0F172A),
+                        letterSpacing: -0.2,
                       ),
-                      const SizedBox(width: 4.5),
-                      Flexible(
-                        child: Text(
-                          'PARTIALLY PAID · ${remainingDue.toCurrency()} DUE',
-                          style: const TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFFB45309),
-                            letterSpacing: 0.2,
+                    ),
+                    const SizedBox(width: 8),
+
+                    // PARTIALLY PAID Pill Badge
+                    Flexible(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF3C7),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: const Color(0xFFFDE68A),
+                            width: 1,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 5.5,
+                              height: 5.5,
+                              decoration: const BoxDecoration(
+                                color: Color(0xFFD97706),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 4.5),
+                            const Flexible(
+                              child: Text(
+                                'PARTIALLY PAID',
+                                style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  color: Color(0xFFB45309),
+                                  letterSpacing: 0.2,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
               ),
 
-              const SizedBox(width: 6),
+              const SizedBox(width: 8),
 
               // Close (X) button
               IconButton(
                 icon: const Icon(Icons.close_rounded, size: 18),
+                constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                padding: EdgeInsets.zero,
+                visualDensity: VisualDensity.compact,
                 onPressed: () async {
                   await HapticHelper.triggerFeedback();
                   if (!context.mounted) return;
@@ -849,6 +882,7 @@ class BillSuccessDialog extends StatelessWidget {
                   foregroundColor: const Color(0xFF64748B),
                   padding: const EdgeInsets.all(6),
                   minimumSize: const Size(32, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
               ),
             ],
@@ -860,7 +894,7 @@ class BillSuccessDialog extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(18, 16, 18, 0),
           child: Column(
             children: [
-              // Circular Amber Hourglass / Receipt Avatar
+              // Circular Amber Hourglass Avatar
               Container(
                 width: 72,
                 height: 72,
@@ -888,38 +922,12 @@ class BillSuccessDialog extends StatelessWidget {
               const Text(
                 'Partially Paid',
                 style: TextStyle(
-                  fontSize: 21,
+                  fontSize: 20,
                   fontWeight: FontWeight.w800,
                   color: Color(0xFF0F172A),
                   letterSpacing: -0.4,
                 ),
                 textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 4),
-
-              Text(
-                'Order #$_displayOrderNo · Table $resolvedTableName',
-                style: const TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: Color(0xFF64748B),
-                ),
-                textAlign: TextAlign.center,
-              ),
-              const SizedBox(height: 6),
-
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text(
-                  'Partial payment of ${effectivePaidAmount.toCurrency()} was recorded. Outstanding balance: ${remainingDue.toCurrency()}.',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    color: Color(0xFF64748B),
-                    height: 1.35,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
               ),
             ],
           ),
@@ -927,15 +935,15 @@ class BillSuccessDialog extends StatelessWidget {
 
         const SizedBox(height: 14),
 
-        // ── 3-Metric Breakdown Card ──
+        // ── 3-Metric Partial Payment Breakdown Card ──
         Container(
           margin: const EdgeInsets.symmetric(horizontal: 18),
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
-            color: const Color(0xFFF8FAFC),
+            color: const Color(0xFFFFFBEB),
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
-              color: const Color(0xFFE2E8F0),
+              color: const Color(0xFFFDE68A),
               width: 1.2,
             ),
           ),
@@ -1036,10 +1044,10 @@ class BillSuccessDialog extends StatelessWidget {
 
         const SizedBox(height: 12),
 
-        // ── Order Details 2x2 Grid ──
+        // ── Order Details Card ──
         Container(
           margin: const EdgeInsets.symmetric(horizontal: 18),
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: Colors.white,
             borderRadius: BorderRadius.circular(16),
@@ -1050,21 +1058,36 @@ class BillSuccessDialog extends StatelessWidget {
           ),
           child: Column(
             children: [
+              _buildFullWidthGridCell(
+                context: context,
+                icon: Icons.receipt_long_outlined,
+                label: 'Bill ID',
+                value: _resolveBillId(context),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 8),
+                child: Divider(height: 1, color: Color(0xFFF1F5F9)),
+              ),
               Row(
                 children: [
-                  Expanded(
-                    child: _buildGridCell(
-                      icon: Icons.tag_rounded,
-                      label: 'Order ID',
-                      value: '#$_displayOrderNo',
-                    ),
-                  ),
-                  const SizedBox(width: 8),
                   Expanded(
                     child: _buildGridCell(
                       icon: Icons.table_restaurant_rounded,
                       label: 'Table',
                       value: resolvedTableName,
+                    ),
+                  ),
+                  Container(
+                    width: 1,
+                    height: 36,
+                    color: const Color(0xFFE2E8F0),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _buildGridCell(
+                      icon: Icons.restaurant_menu_rounded,
+                      label: 'Order Type',
+                      value: resolvedOrderType,
                     ),
                   ),
                 ],
@@ -1077,17 +1100,22 @@ class BillSuccessDialog extends StatelessWidget {
                 children: [
                   Expanded(
                     child: _buildGridCell(
-                      icon: Icons.restaurant_menu_rounded,
-                      label: 'Order Type',
-                      value: resolvedOrderType,
+                      icon: Icons.calendar_today_outlined,
+                      label: 'Bill Date',
+                      value: _formatDate(),
                     ),
+                  ),
+                  Container(
+                    width: 1,
+                    height: 36,
+                    color: const Color(0xFFE2E8F0),
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: _buildGridCell(
                       icon: Icons.access_time_rounded,
-                      label: 'Time',
-                      value: formattedDateTime,
+                      label: 'Bill Time',
+                      value: _formatTime(),
                     ),
                   ),
                 ],
@@ -1110,7 +1138,7 @@ class BillSuccessDialog extends StatelessWidget {
           ),
           child: Row(
             children: [
-              // Done (Pay Later) Button
+              // Done Button
               Expanded(
                 flex: 1,
                 child: SizedBox(
@@ -1131,7 +1159,7 @@ class BillSuccessDialog extends StatelessWidget {
                       ),
                     ),
                     child: const Text(
-                      'Done (Pay Later)',
+                      'Done',
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
@@ -1187,8 +1215,6 @@ class BillSuccessDialog extends StatelessWidget {
   // SCREENSHOT 1: Payment Successful (Bill Paid & Settled)
   // ──────────────────────────────────────────────────────────────────────────
   Widget _buildPaidSuccessContent(BuildContext context) {
-    final formattedDateTime = _formatDateTime();
-
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1255,61 +1281,6 @@ class BillSuccessDialog extends StatelessWidget {
                 ),
                 textAlign: TextAlign.center,
               ),
-              const SizedBox(height: 8),
-
-              // Pill: Bill Paid & Settled
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 4,
-                ),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFDCFCE7),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: const Color(0xFFBBF7D0),
-                    width: 1,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: const BoxDecoration(
-                        color: Color(0xFF16A34A),
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    const Text(
-                      'Bill Paid & Settled',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                        color: Color(0xFF15803D),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 8),
-
-              // Subtitle
-              const Padding(
-                padding: EdgeInsets.symmetric(horizontal: 24),
-                child: Text(
-                  'The payment for this order has been collected successfully.',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w500,
-                    color: Color(0xFF64748B),
-                    height: 1.3,
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              ),
             ],
           ),
         ),
@@ -1359,7 +1330,7 @@ class BillSuccessDialog extends StatelessWidget {
           margin: const EdgeInsets.symmetric(horizontal: 18),
           child: Column(
             children: [
-              // Row 1: Order ID
+              // Row 1: Bill ID
               Row(
                 children: [
                   const Icon(
@@ -1369,7 +1340,7 @@ class BillSuccessDialog extends StatelessWidget {
                   ),
                   const SizedBox(width: 10),
                   const Text(
-                    'Order ID',
+                    'Bill ID',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w500,
@@ -1377,20 +1348,24 @@ class BillSuccessDialog extends StatelessWidget {
                     ),
                   ),
                   const Spacer(),
-                  Text(
-                    _displayOrderNo,
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF0F172A),
+                  Flexible(
+                    child: Text(
+                      _resolveBillId(context),
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF0F172A),
+                      ),
+                      softWrap: true,
                     ),
                   ),
                   const SizedBox(width: 6),
                   InkWell(
                     onTap: () {
-                      Clipboard.setData(ClipboardData(text: _displayOrderNo));
+                      final val = _resolveBillId(context);
+                      Clipboard.setData(ClipboardData(text: val));
                       HapticHelper.triggerFeedback();
-                      AppSnackBar.showSuccess(context, 'Order ID copied');
+                      AppSnackBar.showSuccess(context, 'Bill ID copied');
                     },
                     borderRadius: BorderRadius.circular(6),
                     child: const Padding(
@@ -1408,8 +1383,6 @@ class BillSuccessDialog extends StatelessWidget {
                 padding: EdgeInsets.symmetric(vertical: 9),
                 child: Divider(height: 1, color: Color(0xFFF1F5F9)),
               ),
-
-              // (Transaction ID & Payment Method removed per user request)
 
               // Row 2: Date & Time
               Row(
@@ -1429,12 +1402,15 @@ class BillSuccessDialog extends StatelessWidget {
                     ),
                   ),
                   const Spacer(),
-                  Text(
-                    formattedDateTime,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: Color(0xFF0F172A),
+                  Flexible(
+                    child: Text(
+                      _formatDateTime(),
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF0F172A),
+                      ),
+                      softWrap: true,
                     ),
                   ),
                 ],
@@ -1475,24 +1451,13 @@ class BillSuccessDialog extends StatelessWidget {
                         width: 1,
                       ),
                     ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          Icons.check_rounded,
-                          size: 13,
-                          color: Color(0xFF15803D),
-                        ),
-                        SizedBox(width: 4),
-                        Text(
-                          'Transaction Complete',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: Color(0xFF15803D),
-                          ),
-                        ),
-                      ],
+                    child: const Text(
+                      'Successful',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF15803D),
+                      ),
                     ),
                   ),
                 ],
@@ -1762,13 +1727,18 @@ class BillSuccessDialog extends StatelessWidget {
   }
 
   void _navigateToPayment(BuildContext context) {
-    String? billId;
+    String? resolvedBillId = billId;
+    String? resolvedBillNumber = billNumber;
     try {
       final billingProvider = Provider.of<BillingProvider>(
         context,
         listen: false,
       );
-      billId = billingProvider.getBillIdForOrder(orderId);
+      resolvedBillId ??=
+          billingProvider.getBillIdForOrder(orderId) ?? billingProvider.billId;
+      resolvedBillNumber ??=
+          billingProvider.getBillNumberForOrder(orderId) ??
+          billingProvider.billNumber;
     } catch (e) {
       debugPrint('BillSuccessDialog - Error getting billId: $e');
     }
@@ -1782,7 +1752,8 @@ class BillSuccessDialog extends StatelessWidget {
               orderNumber: orderNumber,
               totalAmount: total,
               tableId: tableId,
-              billId: billId,
+              billId: resolvedBillId,
+              billNumber: resolvedBillNumber,
               isFinalSettlement: remainingUnbilledCount == 0,
               onPaymentCompleted: () {
                 if (remainingUnbilledCount > 0) {

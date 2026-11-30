@@ -520,8 +520,8 @@ class _ReprintViewState extends State<ReprintView> {
                 (o) => CartItem(
                   id: o.orderId,
                   name: o.itemName,
-                  price: o.itemPrice,
-                  quantity: o.orderQty.round(),
+                  price: o.effectiveUnitPrice,
+                  quantity: o.orderQty.round() > 0 ? o.orderQty.round() : 1,
                   tableId: '',
                   tableName: '',
                 ),
@@ -531,9 +531,22 @@ class _ReprintViewState extends State<ReprintView> {
       final discountAmount =
           billData.billHeadDt.discountAmnt + billData.billHeadDt.specDisAmt;
 
-      final billTimestamp = billData.billHeadDt.parsedBillDate ??
-          bill.billDate ??
-          DateTime.now();
+      final billTimestamp = billData.billHeadDt.resolveEffectiveBillDate(
+        billId: bill.billId,
+        orderNo: bill.orderNo,
+        fallback: bill.billDate,
+      );
+
+      final effectiveSubtotal = billData.effectiveSubtotalAmount > 0.004
+          ? billData.effectiveSubtotalAmount
+          : bill.amount;
+      final serverPayable = billData.billHeadDt.effectivePayableAmount;
+      final effectiveTotal =
+          serverPayable > 0.004 ? serverPayable : bill.amount;
+      final resolvedGst =
+          (effectiveTotal - effectiveSubtotal) > 0.004
+              ? (effectiveTotal - effectiveSubtotal)
+              : (gstAmount > 0 ? gstAmount : 0.0);
 
       final hiveCustomerName = HiveService.getCustomerName(bill.billId) ??
           (bill.billNo.isNotEmpty ? HiveService.getCustomerName(bill.billNo) : null) ??
@@ -573,9 +586,9 @@ class _ReprintViewState extends State<ReprintView> {
             : bill.orderNo,
         orderNumber: bill.orderNo.isNotEmpty ? bill.orderNo : bill.billNo,
         orderTime: billTimestamp,
-        subtotal: billData.billHeadDt.amountAfterDisc,
-        gstAmount: gstAmount > 0 ? gstAmount : 0,
-        total: billData.billHeadDt.effectivePayableAmount,
+        subtotal: effectiveSubtotal,
+        gstAmount: resolvedGst,
+        total: effectiveTotal,
         companyName: billData.companyDt.companyName,
         companyAddress: billData.companyDt.companyAddress,
         companyPhone: billData.companyDt.contactNo,

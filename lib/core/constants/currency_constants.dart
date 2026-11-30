@@ -48,6 +48,17 @@ class CurrencyConstants {
     setSymbol(cachedSymbol);
   }
 
+  /// Rounds [amount] to the nearest whole currency unit for cash settlements:
+  /// - fractional paise below 50 (< 0.50) are rounded down
+  /// - fractional paise of 50 and above (>= 0.50) are rounded up
+  static double roundCashAmount(double amount) {
+    if (amount <= 0) return 0.0;
+    final totalPaise = (amount * 100).round();
+    final whole = totalPaise ~/ 100;
+    final remPaise = totalPaise % 100;
+    return (remPaise >= 50 ? whole + 1 : whole).toDouble();
+  }
+
   /// Formats any numeric amount into standard localized currency string.
   ///
   /// Examples (with default Indian style):
