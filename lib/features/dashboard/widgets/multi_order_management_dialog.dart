@@ -1155,11 +1155,12 @@ class _MultiOrderManagementDialogState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Row 1: Table Name & Badges
+                // Row 1: Table Name & Awaiting Order badge
                 Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Flexible(
+                    Expanded(
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
@@ -1176,98 +1177,82 @@ class _MultiOrderManagementDialogState
                       ),
                     ),
                     const SizedBox(width: 8),
+                    _buildBadge(
+                      label: 'Awaiting Order',
+                      icon: Icons.access_time_rounded,
+                      bg: const Color(0xFFF8FAFC),
+                      border: const Color(0xFFE2E8F0),
+                      text: const Color(0xFF64748B),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                // Row 2: Reserved badge + Guest count
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    _buildBadge(
+                      label: 'Reserved',
+                      icon: Icons.calendar_today_outlined,
+                      bg: const Color(0xFFEFF6FF),
+                      border: const Color(0xFFBFDBFE),
+                      text: const Color(0xFF2563EB),
+                    ),
                     Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        _buildBadge(
-                          label: 'Reserved',
-                          icon: Icons.calendar_today_outlined,
-                          bg: const Color(0xFFEFF6FF),
-                          border: const Color(0xFFBFDBFE),
-                          text: const Color(0xFF2563EB),
+                        Icon(
+                          Icons.person_outline_rounded,
+                          size: 14,
+                          color: isDark ? Colors.white60 : const Color(0xFF64748B),
                         ),
-                        const SizedBox(width: 5),
-                        _buildBadge(
-                          label: 'Awaiting Order',
-                          icon: Icons.access_time_rounded,
-                          bg: const Color(0xFFF8FAFC),
-                          border: const Color(0xFFE2E8F0),
-                          text: const Color(0xFF64748B),
+                        const SizedBox(width: 4),
+                        Text(
+                          '$guestCount ${guestCount == 1 ? "Guest" : "Guests"}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: isDark ? Colors.white70 : const Color(0xFF334155),
+                          ),
                         ),
                       ],
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
-                // Row 2: Guest count
-                Row(
-                  children: [
-                    Icon(
-                      Icons.person_outline_rounded,
-                      size: 14,
-                      color: isDark ? Colors.white60 : const Color(0xFF64748B),
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      '$guestCount ${guestCount == 1 ? "Guest" : "Guests"}',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: isDark ? Colors.white70 : const Color(0xFF334155),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                // Row 3: Reserved At Banner
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? const Color(0xFF1E3A8A).withValues(alpha: 0.25)
-                        : const Color(0xFFF0F7FF),
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(
-                      color: isDark
-                          ? const Color(0xFF3B82F6).withValues(alpha: 0.3)
-                          : const Color(0xFFDBEAFE),
-                      width: 0.8,
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.calendar_month_outlined,
-                        size: 13,
-                        color: Color(0xFF2563EB),
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Reserved At: $formattedTime',
-                        style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: isDark ? const Color(0xFF93C5FD) : const Color(0xFF1E40AF),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 8),
-                // Row 4: Bottom Action Row
+                const SizedBox(height: 10),
+                // Row 3: Reserved at (Left) & Open Menu CTA (Right)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Text(
-                      '—',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w800,
-                        color: isDark ? Colors.white54 : const Color(0xFF94A3B8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'Reserved at',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w500,
+                              color: isDark ? Colors.white60 : const Color(0xFF64748B),
+                            ),
+                          ),
+                          const SizedBox(height: 1),
+                          Text(
+                            formattedTime,
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w800,
+                              color: isDark ? Colors.white : const Color(0xFF0F172A),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
+                    const SizedBox(width: 8),
                     _buildPrimaryButton(
                       icon: Icons.menu_book_rounded,
                       label: 'Open Menu',
@@ -1363,11 +1348,12 @@ class _MultiOrderManagementDialogState
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // ── Row 1: Title (Order ID or Table) + Badges (Never wrap) ─
+                // ── Row 1: Title (Bill/Order ID or Table) + Secondary Status Badge ─
                 Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
-                    Flexible(
+                    Expanded(
                       child: FittedBox(
                         fit: BoxFit.scaleDown,
                         alignment: Alignment.centerLeft,
@@ -1381,7 +1367,7 @@ class _MultiOrderManagementDialogState
                                   : orderNo),
                           maxLines: 1,
                           style: TextStyle(
-                            fontSize: 14,
+                            fontSize: 14.5,
                             fontWeight: FontWeight.w800,
                             color: isDark ? Colors.white : const Color(0xFF0F172A),
                             letterSpacing: -0.2,
@@ -1390,179 +1376,131 @@ class _MultiOrderManagementDialogState
                       ),
                     ),
                     const SizedBox(width: 8),
-                    if (isAwaitingOrder) ...[
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _buildBadge(
-                            label: 'Reserved',
-                            icon: Icons.calendar_today_outlined,
-                            bg: const Color(0xFFEFF6FF),
-                            border: const Color(0xFFBFDBFE),
-                            text: const Color(0xFF2563EB),
-                          ),
-                          const SizedBox(width: 5),
-                          _buildBadge(
-                            label: 'Awaiting Order',
-                            icon: Icons.access_time_rounded,
-                            bg: const Color(0xFFF8FAFC),
-                            border: const Color(0xFFE2E8F0),
-                            text: const Color(0xFF64748B),
-                          ),
-                        ],
+                    if (isAwaitingOrder)
+                      _buildBadge(
+                        label: 'Awaiting Order',
+                        icon: Icons.access_time_rounded,
+                        bg: const Color(0xFFF8FAFC),
+                        border: const Color(0xFFE2E8F0),
+                        text: const Color(0xFF64748B),
+                      )
+                    else if (!isBilled)
+                      _buildBadge(
+                        label: dynamicInfo?.kitchenStatusText == 'Ready for Delivery'
+                            ? 'Ready'
+                            : (dynamicInfo?.kitchenStatusText == 'Preparing in Kitchen'
+                                ? 'Preparing'
+                                : 'In Progress'),
+                        icon: Icons.access_time_rounded,
+                        bg: const Color(0xFFFFFBEB),
+                        border: const Color(0xFFFDE68A),
+                        text: const Color(0xFFD97706),
+                      )
+                    else if (isPaidInFull)
+                      _buildBadge(
+                        label: 'Paid',
+                        icon: Icons.check_circle_outline_rounded,
+                        bg: const Color(0xFFECFDF5),
+                        border: const Color(0xFFA7F3D0),
+                        text: const Color(0xFF059669),
+                      )
+                    else if (isPartiallyPaid)
+                      _buildBadge(
+                        label: 'Partially Paid',
+                        icon: Icons.credit_card_outlined,
+                        bg: const Color(0xFFFFFBEB),
+                        border: const Color(0xFFFDE68A),
+                        text: const Color(0xFFD97706),
+                      )
+                    else
+                      _buildBadge(
+                        label: 'Unpaid',
+                        icon: Icons.credit_card_outlined,
+                        bg: const Color(0xFFFEF2F2),
+                        border: const Color(0xFFFECACA),
+                        text: const Color(0xFFDC2626),
                       ),
-                    ] else if (!isBilled) ...[
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _buildBadge(
-                            label: 'KOT Generated',
-                            icon: Icons.outdoor_grill_outlined,
-                            bg: const Color(0xFFECFDF5),
-                            border: const Color(0xFFA7F3D0),
-                            text: const Color(0xFF059669),
-                          ),
-                          const SizedBox(width: 5),
-                          _buildBadge(
-                            label: dynamicInfo?.kitchenStatusText == 'Ready for Delivery'
-                                ? 'Ready'
-                                : (dynamicInfo?.kitchenStatusText == 'Preparing in Kitchen'
-                                    ? 'Preparing'
-                                    : 'In Progress'),
-                            icon: Icons.access_time_rounded,
-                            bg: const Color(0xFFFFFBEB),
-                            border: const Color(0xFFFDE68A),
-                            text: const Color(0xFFD97706),
-                          ),
-                        ],
-                      ),
-                    ] else ...[
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          _buildBadge(
-                            label: 'Bill Generated',
-                            icon: Icons.description_outlined,
-                            bg: const Color(0xFFEEF2FF),
-                            border: const Color(0xFFC7D2FE),
-                            text: const Color(0xFF4F46E5),
-                          ),
-                          const SizedBox(width: 5),
-                          if (isPaidInFull)
-                            _buildBadge(
-                              label: 'Paid',
-                              icon: Icons.check_circle_outline_rounded,
-                              bg: const Color(0xFFECFDF5),
-                              border: const Color(0xFFA7F3D0),
-                              text: const Color(0xFF059669),
-                            )
-                          else if (isPartiallyPaid)
-                            _buildBadge(
-                              label: 'Partially Paid',
-                              icon: Icons.credit_card_outlined,
-                              bg: const Color(0xFFFFFBEB),
-                              border: const Color(0xFFFDE68A),
-                              text: const Color(0xFFD97706),
-                            )
-                          else
-                            _buildBadge(
-                              label: 'Unpaid',
-                              icon: Icons.credit_card_outlined,
-                              bg: const Color(0xFFFEF2F2),
-                              border: const Color(0xFFFECACA),
-                              text: const Color(0xFFDC2626),
-                            ),
-                        ],
-                      ),
-                    ],
                   ],
                 ),
                 const SizedBox(height: 6),
 
-                // ── Row 2: Guest Count & Item Count ────────────────────────
-                Row(
+                // ── Row 2: Stage Badge + Guest Count & Item Count ──────────
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  runSpacing: 4,
                   children: [
-                    Icon(
-                      Icons.person_outline_rounded,
-                      size: 14,
-                      color: isDark ? Colors.white60 : const Color(0xFF64748B),
-                    ),
-                    const SizedBox(width: 4),
-                    Text(
-                      '$guestCount ${guestCount == 1 ? "Guest" : "Guests"}',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w600,
-                        color: isDark ? Colors.white70 : const Color(0xFF334155),
+                    if (isAwaitingOrder)
+                      _buildBadge(
+                        label: 'Reserved',
+                        icon: Icons.calendar_today_outlined,
+                        bg: const Color(0xFFEFF6FF),
+                        border: const Color(0xFFBFDBFE),
+                        text: const Color(0xFF2563EB),
+                      )
+                    else if (!isBilled)
+                      _buildBadge(
+                        label: 'KOT Generated',
+                        icon: Icons.outdoor_grill_outlined,
+                        bg: const Color(0xFFECFDF5),
+                        border: const Color(0xFFA7F3D0),
+                        text: const Color(0xFF059669),
+                      )
+                    else
+                      _buildBadge(
+                        label: 'Bill Generated',
+                        icon: Icons.description_outlined,
+                        bg: const Color(0xFFEEF2FF),
+                        border: const Color(0xFFC7D2FE),
+                        text: const Color(0xFF4F46E5),
                       ),
-                    ),
-                    if (!isAwaitingOrder) ...[
-                      Container(
-                        height: 10,
-                        width: 1,
-                        margin: const EdgeInsets.symmetric(horizontal: 8),
-                        color: isDark ? Colors.white24 : const Color(0xFFCBD5E1),
-                      ),
-                      Icon(
-                        Icons.restaurant_outlined,
-                        size: 14,
-                        color: isDark ? Colors.white60 : const Color(0xFF64748B),
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        '$itemCount ${itemCount == 1 ? "Item" : "Items"}',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: isDark ? Colors.white70 : const Color(0xFF334155),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.person_outline_rounded,
+                          size: 14,
+                          color: isDark ? Colors.white60 : const Color(0xFF64748B),
                         ),
-                      ),
-                    ],
+                        const SizedBox(width: 4),
+                        Text(
+                          '$guestCount ${guestCount == 1 ? "Guest" : "Guests"}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: isDark ? Colors.white70 : const Color(0xFF334155),
+                          ),
+                        ),
+                        if (!isAwaitingOrder) ...[
+                          Container(
+                            height: 10,
+                            width: 1,
+                            margin: const EdgeInsets.symmetric(horizontal: 8),
+                            color: isDark ? Colors.white24 : const Color(0xFFCBD5E1),
+                          ),
+                          Icon(
+                            Icons.restaurant_outlined,
+                            size: 14,
+                            color: isDark ? Colors.white60 : const Color(0xFF64748B),
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            '$itemCount ${itemCount == 1 ? "Item" : "Items"}',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: isDark ? Colors.white70 : const Color(0xFF334155),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ],
                 ),
 
-                // ── Reserved At Banner (for Awaiting Order) ────────────────
-                if (isAwaitingOrder) ...[
-                  const SizedBox(height: 6),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: isDark
-                          ? const Color(0xFF1E3A8A).withValues(alpha: 0.25)
-                          : const Color(0xFFF0F7FF),
-                      borderRadius: BorderRadius.circular(6),
-                      border: Border.all(
-                        color: isDark
-                            ? const Color(0xFF3B82F6).withValues(alpha: 0.3)
-                            : const Color(0xFFDBEAFE),
-                        width: 0.8,
-                      ),
-                    ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.calendar_month_outlined,
-                          size: 13,
-                          color: Color(0xFF2563EB),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          'Reserved At: ${_formatReservationDateTime(table.reservationInfo)}',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: isDark ? const Color(0xFF93C5FD) : const Color(0xFF1E40AF),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-
                 // ── Scenarios 3, 4, 5: 3-Column Payment Breakdown ──────────
                 if (isBilled) ...[
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 8),
                   _buildPaymentSummaryThreeColumns(
                     billAmount: totalAmount,
                     paidAmount: paidAmount,
@@ -1575,30 +1513,48 @@ class _MultiOrderManagementDialogState
 
                 // ── Scenario 4: Payment Reminder Banner ───────────────────
                 if (isPartiallyPaid) ...[
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 8),
                   _buildPaymentReminderBanner(
                     remainingAmount: balanceAmount,
                     isDark: isDark,
                   ),
                 ],
 
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
 
                 // ── Bottom Action Row ─────────────────────────────────────
                 if (isAwaitingOrder) ...[
-                  // Awaiting Order: Amount dash on left, Delete Icon + Open Menu on right
+                  // Awaiting Order: Reserved at timestamp on left, Delete Icon + Open Menu on right
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      Text(
-                        '—',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          color: isDark ? Colors.white54 : const Color(0xFF94A3B8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Reserved at',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w500,
+                                color: isDark ? Colors.white60 : const Color(0xFF64748B),
+                              ),
+                            ),
+                            const SizedBox(height: 1),
+                            Text(
+                              _formatReservationDateTime(table.reservationInfo),
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w800,
+                                color: isDark ? Colors.white : const Color(0xFF0F172A),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -1625,20 +1581,38 @@ class _MultiOrderManagementDialogState
                     ],
                   ),
                 ] else if (!isBilled) ...[
-                  // Scenario 1: Order amount on left, Delete Icon + Open Cart on right
+                  // Scenario 1: Total label + Order amount on left, Delete Icon + Open Cart on right
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      Text(
-                        '${CurrencyConstants.symbol}${CurrencyConstants.formatWithoutSymbol(totalAmount)}',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w800,
-                          color: isDark ? Colors.white : const Color(0xFF0F172A),
-                          letterSpacing: -0.3,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Total',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w500,
+                                color: isDark ? Colors.white60 : const Color(0xFF64748B),
+                              ),
+                            ),
+                            const SizedBox(height: 1),
+                            Text(
+                              '${CurrencyConstants.symbol}${CurrencyConstants.formatWithoutSymbol(totalAmount)}',
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w800,
+                                color: isDark ? Colors.white : const Color(0xFF0F172A),
+                                letterSpacing: -0.3,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
+                      const SizedBox(width: 8),
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
@@ -2017,7 +1991,7 @@ class _MultiOrderManagementDialogState
           const SizedBox(width: 6),
           Expanded(
             child: Text(
-              'Please pay ${CurrencyConstants.symbol}${CurrencyConstants.formatWithoutSymbol(remainingAmount)} to complete the bill.',
+              'Pay ${CurrencyConstants.symbol}${CurrencyConstants.formatWithoutSymbol(remainingAmount)} more to complete this bill',
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w600,

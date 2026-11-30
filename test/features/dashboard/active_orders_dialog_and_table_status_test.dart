@@ -518,8 +518,8 @@ void main() {
       expect(find.text('Reserved'), findsOneWidget);
       expect(find.text('Awaiting Order'), findsOneWidget);
       expect(find.text('4 Guests'), findsOneWidget);
-      expect(find.text('Reserved At: 18 Nov, 1:58 PM'), findsOneWidget);
-      expect(find.text('—'), findsOneWidget);
+      expect(find.text('Reserved at'), findsOneWidget);
+      expect(find.text('18 Nov, 1:58 PM'), findsOneWidget);
       expect(find.text('Open Menu'), findsOneWidget);
       // Ensure no order id or item count
       expect(find.text('OD/'), findsNothing);
@@ -649,7 +649,7 @@ void main() {
       expect(find.text('Paid'), findsOneWidget);
       expect(find.text('Remaining'), findsOneWidget);
       // Payment reminder banner
-      expect(find.text('Please pay ₹700.00 to complete the bill.'), findsOneWidget);
+      expect(find.text('Pay ₹700.00 more to complete this bill'), findsOneWidget);
       // Dynamic primary action button
       expect(find.text('Collect ₹700.00'), findsOneWidget);
       expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
@@ -777,7 +777,7 @@ void main() {
       expect(find.text('Reserved'), findsOneWidget);
       expect(find.text('Awaiting Order'), findsOneWidget);
       expect(find.text('4 Guests'), findsOneWidget);
-      expect(find.text('—'), findsOneWidget);
+      expect(find.text('Reserved at'), findsOneWidget);
       expect(find.text('Open Menu'), findsOneWidget);
       // Delete icon button is present
       expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);

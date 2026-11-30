@@ -280,7 +280,7 @@ void main() {
         expect(find.text('OD/UR/261126/0002'), findsOneWidget);
         expect(find.text('Bill Generated'), findsOneWidget);
         expect(find.text('Partially Paid'), findsOneWidget);
-        expect(find.text('Please pay ₹300.00 to complete the bill.'), findsOneWidget);
+        expect(find.text('Pay ₹300.00 more to complete this bill'), findsOneWidget);
         expect(find.text('Collect ₹300.00'), findsOneWidget);
 
         await tester.runAsync(() async {
