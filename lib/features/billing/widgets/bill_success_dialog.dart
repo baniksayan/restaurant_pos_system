@@ -1347,10 +1347,11 @@ class BillSuccessDialog extends StatelessWidget {
                       color: Color(0xFF475569),
                     ),
                   ),
-                  const Spacer(),
-                  Flexible(
+                  const SizedBox(width: 12),
+                  Expanded(
                     child: Text(
                       _resolveBillId(context),
+                      textAlign: TextAlign.end,
                       style: const TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w700,
@@ -1401,10 +1402,11 @@ class BillSuccessDialog extends StatelessWidget {
                       color: Color(0xFF475569),
                     ),
                   ),
-                  const Spacer(),
-                  Flexible(
+                  const SizedBox(width: 12),
+                  Expanded(
                     child: Text(
                       _formatDateTime(),
+                      textAlign: TextAlign.end,
                       style: const TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
