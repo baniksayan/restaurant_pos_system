@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart';
 import '../models/order_management_model.dart';
+import 'package:restaurant_pos_system/core/utils/date_time_formatter.dart';
 import 'package:restaurant_pos_system/data/remote/api_service.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
 
@@ -49,6 +50,24 @@ class OrdersManagementProvider extends ChangeNotifier {
   DateTime get toDate => _toDate;
 
   OrdersManagementProvider();
+
+  @visibleForTesting
+  void seedOrdersForTesting({
+    List<OrderItem>? tableOrders,
+    List<OrderItem>? phoneOrders,
+    List<OrderItem>? takeawayOrders,
+  }) {
+    if (tableOrders != null) _tableOrders = List<OrderItem>.from(tableOrders);
+    if (phoneOrders != null) _phoneOrders = List<OrderItem>.from(phoneOrders);
+    if (takeawayOrders != null) {
+      _takeawayOrders = List<OrderItem>.from(takeawayOrders);
+    }
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  OrderItem? mapOrderHeadForTesting(Map<String, dynamic> item, String channelType) =>
+      _mapToOrderItem(item, channelType);
 
   Future<void> fetchOrdersForRange(DateTime from, DateTime to) async {
     _fromDate = from;
@@ -272,15 +291,32 @@ class OrdersManagementProvider extends ChangeNotifier {
       if (orderId.isEmpty) return null;
 
       final channelNameStr = (item['channelName'] ?? '').toString().trim();
-      final rawCustomerName = (item['customerName'] ?? '').toString().trim();
-      final customerName =
-          rawCustomerName.isNotEmpty ? rawCustomerName : channelNameStr;
+      final itemMap = Map<String, dynamic>.from(item);
+      final resolvedName = DateTimeFormatter.resolveCustomerName(itemMap);
+      final orderNoRaw = item['orderNo'] ??
+          item['generatedOrderNo'] ??
+          item['orderNumber'] ??
+          item['orderNum'];
+      final orderNo =
+          orderNoRaw != null && orderNoRaw.toString().trim().isNotEmpty
+              ? orderNoRaw.toString().trim()
+              : null;
 
-      // Table orders show which table this is for, same as the Reprint and
+      String cleanCustomer = resolvedName.trim();
+      final hiveCustomer = (orderNo != null
+              ? HiveService.getCustomerName(orderNo)
+              : null) ??
+          HiveService.getCustomerName(orderId);
+      if (hiveCustomer != null && hiveCustomer.trim().isNotEmpty) {
+        if (cleanCustomer.isEmpty ||
+            !cleanCustomer.contains(' ') ||
+            cleanCustomer.toLowerCase().contains('walk-in')) {
+          cleanCustomer = hiveCustomer.trim();
+        }
+      }
+
       // Keep customer name clean (e.g. "John Doe" or "Walk-in Guest").
-      // Do not duplicate the table number (e.g. "Table 6 (John Doe)") since
-      // the table number already has its own dedicated badge on the card and detail screen.
-      String cleanCustomer = customerName.trim();
+      // Do not duplicate the table/channel name (e.g. "Table 6 (John Doe)", "Phone Order", "Takeaway").
       final tablePattern = RegExp(
         r'^Table[^(]*\((.*?)\)$',
         caseSensitive: false,
@@ -289,9 +325,17 @@ class OrdersManagementProvider extends ChangeNotifier {
       if (tableMatch != null) {
         cleanCustomer = tableMatch.group(1)?.trim() ?? '';
       }
-      if (cleanCustomer.toLowerCase().startsWith('table ') ||
-          cleanCustomer.toLowerCase() == channelNameStr.toLowerCase() ||
-          cleanCustomer.toLowerCase() == 'table') {
+      final lowerCust = cleanCustomer.toLowerCase();
+      if (lowerCust.startsWith('table ') ||
+          lowerCust == channelNameStr.toLowerCase() ||
+          lowerCust == 'table' ||
+          lowerCust == 'phone' ||
+          lowerCust == 'phone order' ||
+          lowerCust == 'phone orders' ||
+          lowerCust == 'takeaway' ||
+          lowerCust == 'take away' ||
+          lowerCust == 'takeaway order' ||
+          lowerCust == 'takeaway orders') {
         cleanCustomer = '';
       }
       final displayName = cleanCustomer.isNotEmpty ? cleanCustomer : 'Walk-in Guest';
@@ -317,6 +361,7 @@ class OrdersManagementProvider extends ChangeNotifier {
 
       final orderTime = _parseCreatedOn(item['createdOn']);
       final tableName = channelNameStr;
+      final waiterId = (item['waiterId'] ?? '').toString().trim();
       final waiterNameRaw = item['waiterName'] ??
           item['waiter_name'] ??
           item['staffName'] ??
@@ -325,20 +370,29 @@ class OrdersManagementProvider extends ChangeNotifier {
           item['serverName'] ??
           item['createdBy'] ??
           item['userName'];
-      final waiterName = (waiterNameRaw ?? '').toString().trim();
-      final orderNoRaw = item['orderNo'] ??
-          item['generatedOrderNo'] ??
-          item['orderNumber'] ??
-          item['orderNum'];
-      final orderNo =
-          orderNoRaw != null && orderNoRaw.toString().trim().isNotEmpty
-              ? orderNoRaw.toString().trim()
-              : null;
+      var waiterName = (waiterNameRaw ?? '').toString().trim();
+      if (waiterName.toLowerCase() == 'null' || waiterName.toLowerCase() == 'n/a') {
+        waiterName = '';
+      }
+      final loggedInUserId = HiveService.getUserId()?.trim() ?? '';
+      final loggedInName = HiveService.getUserFullName()?.trim() ?? '';
+      // If the record belongs to the current staff or carries the old hardcoded waiter GUID
+      // while the logged-in user is someone else, show the actual logged-in staff name.
+      const legacyHardcodedWaiterId = 'cceb307f-2f01-4e0e-8f28-e07ba8e941ac';
+      if (loggedInName.isNotEmpty &&
+          ((waiterName.isEmpty &&
+                  loggedInUserId.isNotEmpty &&
+                  waiterId.toLowerCase() == loggedInUserId.toLowerCase()) ||
+              (waiterId.toLowerCase() == legacyHardcodedWaiterId &&
+                  loggedInUserId.isNotEmpty &&
+                  loggedInUserId.toLowerCase() != legacyHardcodedWaiterId))) {
+        waiterName = loggedInName;
+      }
 
       return OrderItem(
         orderId: orderId,
         orderNo: orderNo,
-        customerName: displayName.isNotEmpty ? displayName : 'Guest',
+        customerName: displayName,
         phoneNumber: phone.isNotEmpty ? phone : null,
         orderType: switch (channelType.toLowerCase()) {
           'table' => 'Table Orders',
@@ -353,7 +407,7 @@ class OrdersManagementProvider extends ChangeNotifier {
         totalAmount: amount,
         orderTime: orderTime,
         tableNumber: tableName.isNotEmpty ? tableName : null,
-        waiterId: (item['waiterId'] ?? '').toString(),
+        waiterId: waiterId,
         waiterName: waiterName.isNotEmpty ? waiterName : null,
         items: const [],
       );

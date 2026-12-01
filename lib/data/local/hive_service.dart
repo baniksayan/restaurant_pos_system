@@ -158,29 +158,54 @@ class HiveService {
 
   /// Full dynamic display name of the currently logged-in staff / waiter.
   static String? getUserFullName() {
-    final userDetails = getAuthData()?.data?.userDetails;
-    if (userDetails != null) {
-      final parts = [userDetails.firstName, userDetails.lastName]
-          .where((s) => s != null && s.trim().isNotEmpty)
-          .join(' ')
-          .trim();
-      if (parts.isNotEmpty) return parts;
+    try {
+      final userDetails = getAuthData()?.data?.userDetails;
+      if (userDetails != null) {
+        final parts = [userDetails.firstName, userDetails.lastName]
+            .where((s) => s != null && s.trim().isNotEmpty)
+            .join(' ')
+            .trim();
+        if (parts.isNotEmpty) return parts;
+      }
+      return null;
+    } catch (_) {
+      return null;
     }
-    return null;
   }
 
   // User ID Management (Updated methods using both posBox and authBox)
   static String? getUserId() {
-    return posBox.get(StorageKeys.userId);
+    try {
+      return posBox.get(StorageKeys.userId);
+    } catch (_) {
+      return null;
+    }
   }
 
   static void setUserId(String userId) {
     posBox.put(StorageKeys.userId, userId);
   }
 
+  // Legacy hardcoded waiter GUID that previously belonged to a single staff profile
+  static const String _legacyHardcodedWaiterId =
+      'cceb307f-2f01-4e0e-8f28-e07ba8e941ac';
+
   // Waiter ID Management (Updated methods using both posBox and authBox)
   static String? getWaiterId() {
-    return posBox.get(StorageKeys.waiterId); // Fallback to userId
+    try {
+      final stored = posBox.get(StorageKeys.waiterId)?.toString();
+      final userId = getUserId();
+      if (stored == null || stored.isEmpty) return userId;
+      if (stored.toLowerCase() == _legacyHardcodedWaiterId &&
+          userId != null &&
+          userId.isNotEmpty &&
+          userId.toLowerCase() != _legacyHardcodedWaiterId) {
+        return userId;
+      }
+      return stored;
+    } catch (_) {
+      return null;
+    }
   }
 
   static void setWaiterId(String waiterId) {

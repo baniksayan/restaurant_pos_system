@@ -26,18 +26,43 @@ class OrderCard extends StatelessWidget {
     ).firstMatch(cleaned);
     if (match != null) {
       final inside = match.group(1)?.trim() ?? '';
-      if (inside.isNotEmpty) return inside;
+      if (inside.isNotEmpty) {
+        cleaned = inside;
+      }
     }
 
-    // If it equals "Table 6" or starts with "Table", fallback to Walk-in Guest
-    if (cleaned.toLowerCase().startsWith('table ') ||
+    final lower = cleaned.toLowerCase();
+    // Avoid duplicating channel/table identifiers as the customer name
+    if (lower.startsWith('table ') ||
         (order.tableNumber != null &&
-            cleaned.toLowerCase() == order.tableNumber!.toLowerCase()) ||
-        cleaned.toLowerCase() == 'table') {
+            lower == order.tableNumber!.toLowerCase()) ||
+        lower == 'table' ||
+        lower == 'phone' ||
+        lower == 'phone order' ||
+        lower == 'phone orders' ||
+        lower == 'takeaway' ||
+        lower == 'take away' ||
+        lower == 'takeaway order' ||
+        lower == 'takeaway orders') {
       return 'Walk-in Guest';
     }
 
     return cleaned;
+  }
+
+  String _formatTableBadgeLabel(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return 'DINE-IN';
+    var cleaned = raw.trim();
+    cleaned = cleaned.replaceAll(
+      RegExp(r'Table Orders\s*-\s*', caseSensitive: false),
+      '',
+    );
+    cleaned = cleaned.replaceAll(
+      RegExp(r'\b(table\s*)+', caseSensitive: false),
+      'TABLE ',
+    );
+    cleaned = cleaned.trim().toUpperCase();
+    return cleaned.isNotEmpty ? cleaned : 'DINE-IN';
   }
 
   @override
@@ -56,10 +81,8 @@ class OrderCard extends StatelessWidget {
             : Icons.shopping_bag_outlined;
 
     final typeLabel = isTable
-        ? (order.tableNumber != null && order.tableNumber!.isNotEmpty
-            ? order.tableNumber!.toUpperCase()
-            : 'TABLE ORDER')
-        : (isPhone ? 'PHONE ORDER' : 'TAKEAWAY');
+        ? _formatTableBadgeLabel(order.tableNumber)
+        : (isPhone ? 'PHONE' : 'TAKEAWAY');
 
     final resolvedOrderNo =
         (order.orderNo != null && order.orderNo!.trim().isNotEmpty)
@@ -367,7 +390,7 @@ class OrderCard extends StatelessWidget {
                               ? '${order.items.length} ${order.items.length == 1 ? 'item' : 'items'}'
                               : (isTable
                                   ? 'Dine-In'
-                                  : (isPhone ? 'Phone Delivery' : 'Takeaway')),
+                                  : (isPhone ? 'Delivery' : 'Counter Pickup')),
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,

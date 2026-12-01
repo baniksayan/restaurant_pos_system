@@ -2664,11 +2664,8 @@ class _OrderDetailViewState extends State<OrderDetailView>
 
       final billBytes = await PDFService.generateThermalBill(
         items: widget.order.items,
-        tableId: widget.order.tableNumber ?? '1',
-        tableName:
-            widget.order.tableNumber != null
-                ? _formatTableName(widget.order.tableNumber)
-                : 'Table 1',
+        tableId: widget.order.tableNumber ?? '',
+        tableName: _resolvedChannelTableValue,
         orderNumber: effectiveOrderNo,
         orderTime: billData.billHeadDt.resolveEffectiveBillDate(
           billId: _billId,

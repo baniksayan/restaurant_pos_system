@@ -15,7 +15,12 @@ import '../widgets/order_detail_view.dart';
 enum _DateFilterPreset { today, yesterday, custom, past6Months }
 
 class OrdersManagementView extends StatefulWidget {
-  const OrdersManagementView({super.key});
+  final bool enableInitialLoad;
+
+  const OrdersManagementView({
+    super.key,
+    this.enableInitialLoad = true,
+  });
 
   @override
   State<OrdersManagementView> createState() => _OrdersManagementViewState();
@@ -51,9 +56,11 @@ class _OrdersManagementViewState extends State<OrdersManagementView>
     );
 
     // Initial load
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _applyDatePreset(_DateFilterPreset.today);
-    });
+    if (widget.enableInitialLoad) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _applyDatePreset(_DateFilterPreset.today);
+      });
+    }
   }
 
   @override
@@ -223,10 +230,10 @@ class _OrdersManagementViewState extends State<OrdersManagementView>
         : (isPhoneTab ? 'Phone Orders' : 'Takeaway Orders');
 
     final String subtitle = isTableTab
-        ? 'Dine-in table orders & status'
+        ? 'Dine-in orders & status'
         : (isPhoneTab
-            ? 'Direct phone delivery orders'
-            : 'Quick takeaway & counter orders');
+            ? 'Direct delivery orders'
+            : 'Quick counter orders');
 
     final activeTable = provider.tableOrders
         .where((o) =>
@@ -380,12 +387,12 @@ class _OrdersManagementViewState extends State<OrdersManagementView>
     final tabs = [
       _OrdersTabItem(
         icon: Icons.table_restaurant_rounded,
-        label: 'Table Orders',
+        label: 'Orders',
         activeColor: AppColors.primary,
       ),
       _OrdersTabItem(
         icon: Icons.phone_in_talk_rounded,
-        label: 'Phone Orders',
+        label: 'Phone',
         activeColor: const Color(0xFF2563EB),
       ),
       _OrdersTabItem(
@@ -479,7 +486,7 @@ class _OrdersManagementViewState extends State<OrdersManagementView>
                 color: AppColors.textPrimary,
               ),
               decoration: InputDecoration(
-                hintText: 'Search by Order #, Customer, Table or Item...',
+                hintText: 'Search by Order #, Customer or Item...',
                 hintStyle: const TextStyle(
                   fontSize: 13,
                   color: AppColors.textHint,
@@ -758,7 +765,7 @@ class _OrdersManagementViewState extends State<OrdersManagementView>
           if (totalAmount > 0) ...[
             _buildMetricDivider(),
             _buildMetricColumn(
-              label: 'VOLUME',
+              label: 'REVENUE',
               value: totalAmount.toCurrencyInt(),
               color: const Color(0xFF4F46E5),
             ),
