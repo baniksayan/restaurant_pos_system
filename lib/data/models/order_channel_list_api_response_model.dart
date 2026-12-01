@@ -88,6 +88,7 @@ class OrderList {
   // on OrderHead), so this is safe to ship ahead of the SQL change.
   int? totalAdult;
   int? totalChild;
+  String? createdOn;
 
   OrderList({
     this.orderId,
@@ -96,6 +97,7 @@ class OrderList {
     this.generatedOrderNo,
     this.totalAdult,
     this.totalChild,
+    this.createdOn,
   });
 
   OrderList.fromJson(Map<String, dynamic> json) {
@@ -105,6 +107,11 @@ class OrderList {
     generatedOrderNo = json['generatedOrderNo'];
     totalAdult = json['totalAdult'];
     totalChild = json['totChild'] ?? json['totalChild'];
+    createdOn = (json['createdOn'] ??
+            json['orderDate'] ??
+            json['createdDate'] ??
+            json['createdAt'])
+        ?.toString();
   }
 
   Map<String, dynamic> toJson() {
@@ -115,6 +122,7 @@ class OrderList {
     data['generatedOrderNo'] = generatedOrderNo;
     data['totalAdult'] = totalAdult;
     data['totChild'] = totalChild;
+    if (createdOn != null) data['createdOn'] = createdOn;
     return data;
   }
 }

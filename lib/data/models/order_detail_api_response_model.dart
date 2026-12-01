@@ -40,6 +40,7 @@ class OrderDetailData {
   List<OrderDetailList>? orderDetailList;
   String? billId;
   String? generatedBillNo;
+  String? createdOn;
   List<String>? paymentModes;
 
   OrderDetailData({
@@ -58,6 +59,7 @@ class OrderDetailData {
     this.orderDetailList,
     this.billId,
     this.generatedBillNo,
+    this.createdOn,
     this.paymentModes,
   });
 
@@ -93,6 +95,11 @@ class OrderDetailData {
             json['billNumber'] ??
             json['bill_no'] ??
             json['formattedBillNo'])
+        ?.toString();
+    createdOn = (json['createdOn'] ??
+            json['orderDate'] ??
+            json['createdDate'] ??
+            json['createdAt'])
         ?.toString();
 
     final rawModes = json['paymentModes'] ??

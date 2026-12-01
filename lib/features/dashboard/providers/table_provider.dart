@@ -543,6 +543,10 @@ class TableProvider extends ChangeNotifier {
       final mergedOrders = validOrders.map((order) {
         final storedBillId = HiveService.getOrderBillId(order.orderId);
         final storedKotNo = HiveService.getOrderKotNumber(order.orderId);
+        final storedCreatedAt =
+            order.createdAt ??
+            HiveService.getOrderTimestamp(order.orderId) ??
+            HiveService.getOrderTimestamp(order.generatedOrderNo);
         final isKotCreated =
             order.isKotCreated || (storedKotNo != null && storedKotNo.isNotEmpty);
         return order.copyWith(
@@ -551,6 +555,7 @@ class TableProvider extends ChangeNotifier {
               : storedBillId,
           isKotCreated: isKotCreated,
           kotNumber: storedKotNo ?? order.kotNumber,
+          createdAt: storedCreatedAt,
         );
       }).toList();
 
@@ -746,9 +751,13 @@ class TableProvider extends ChangeNotifier {
         final generatedOrderNo = orderResponse.data?.generatedOrderNo;
 
         if (orderId != null && generatedOrderNo != null) {
+          final createdAt = DateTime.now();
           debugPrint('[API Call] saveOrderHead Success - Order Created');
           debugPrint('[Order Created] ID: $orderId');
           debugPrint('[Order Created] Number: $generatedOrderNo');
+
+          await HiveService.saveOrderTimestamp(orderId, createdAt);
+          await HiveService.saveOrderTimestamp(generatedOrderNo, createdAt);
 
           // Step 2: Update local table state immediately for UI responsiveness
           _updateTableStatusLocally(
@@ -756,6 +765,7 @@ class TableProvider extends ChangeNotifier {
             TableStatus.occupied,
             orderId,
             generatedOrderNo,
+            createdAt,
           );
 
           // Step 3: Set current order for navigation
@@ -785,6 +795,7 @@ class TableProvider extends ChangeNotifier {
     TableStatus status, [
     String? newOrderId,
     String? generatedOrderNo,
+    DateTime? createdAt,
   ]) {
     final tableIndex =
         _tables.indexWhere((t) => GuidHelper.areEqual(t.id, tableId));
@@ -800,6 +811,7 @@ class TableProvider extends ChangeNotifier {
                 'ORD/${DateTime.now().millisecondsSinceEpoch}',
             orderStatus: 'Order Placed',
             isBilled: false,
+            createdAt: createdAt ?? DateTime.now(),
           ),
         );
       }
@@ -931,6 +943,7 @@ class TableProvider extends ChangeNotifier {
     }
     await HiveService.clearOrderBillId(orderId);
     await HiveService.clearOrderKotNumber(orderId);
+    await HiveService.clearOrderTimestamp(orderId);
     if (isPaidInFull) {
       final clean = orderId.toLowerCase().trim();
       if (clean.isNotEmpty) {
@@ -1565,6 +1578,7 @@ class TableProvider extends ChangeNotifier {
     final clean = orderId.toLowerCase().trim();
     _settledOrderIds.add(clean);
     await HiveService.markOrderSettled(clean);
+    await HiveService.clearOrderTimestamp(orderId);
     await clearBillId(orderId);
 
     // Update memory table state immediately so UI updates without waiting for network

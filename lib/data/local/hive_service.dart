@@ -697,6 +697,54 @@ class HiveService {
     return null;
   }
 
+  /// Persists the exact time an order was created/reserved so "Reserved at"
+  /// displays the real creation time across dialog reopens instead of "now".
+  static Future<void> saveOrderTimestamp(
+    String identifier,
+    DateTime timestamp,
+  ) async {
+    try {
+      final clean = identifier.replaceAll('#', '').trim();
+      if (clean.isEmpty) return;
+      final norm = clean.toLowerCase();
+      final iso = timestamp.toIso8601String();
+      await posBox.put('order_time_$norm', iso);
+      if (clean != norm) {
+        await posBox.put('order_time_$clean', iso);
+      }
+      debugPrint('[HiveService] Saved order timestamp for $norm: $timestamp');
+    } catch (e) {
+      debugPrint('[HiveService] Error saving order timestamp: $e');
+    }
+  }
+
+  static DateTime? getOrderTimestamp(String identifier) {
+    try {
+      final clean = identifier.replaceAll('#', '').trim();
+      if (clean.isEmpty) return null;
+      final norm = clean.toLowerCase();
+      final raw = posBox.get('order_time_$norm') ?? posBox.get('order_time_$clean');
+      if (raw is String && raw.isNotEmpty) {
+        return DateTime.tryParse(raw)?.toLocal();
+      }
+    } catch (e) {
+      debugPrint('[HiveService] Error getting order timestamp: $e');
+    }
+    return null;
+  }
+
+  static Future<void> clearOrderTimestamp(String identifier) async {
+    try {
+      final clean = identifier.replaceAll('#', '').trim();
+      if (clean.isEmpty) return;
+      final norm = clean.toLowerCase();
+      await posBox.delete('order_time_$norm');
+      if (clean != norm) {
+        await posBox.delete('order_time_$clean');
+      }
+    } catch (_) {}
+  }
+
   static Future<void> saveOrderNo(String identifier, String orderNo) async {
     try {
       if (identifier.trim().isEmpty || orderNo.trim().isEmpty) return;

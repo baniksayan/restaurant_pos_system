@@ -1393,5 +1393,102 @@ void main() {
       mobileA.stopPolling();
       mobileB.stopPolling();
     });
+
+    testWidgets(
+      'Awaiting Order displays order creation timestamp instead of live DateTime.now()',
+      (WidgetTester tester) async {
+        final awaitingTable = RestaurantTable(
+          id: 'table-await-ts-1',
+          name: 'Table 4',
+          capacity: 10,
+          location: 'Urban Spice',
+          status: TableStatus.reserved,
+          kotGenerated: false,
+          billGenerated: false,
+          activeOrders: [
+            ActiveOrder(
+              orderId: 'order-await-ts-1',
+              generatedOrderNo: 'OD/UR/011226/0001',
+              orderStatus: 'Order Placed',
+              isBilled: false,
+              createdAt: DateTime(2026, 12, 1, 10, 15),
+            ),
+          ],
+        );
+
+        tableProvider.tables.add(awaitingTable);
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider.value(value: tableProvider),
+              ChangeNotifierProvider.value(value: cartProvider),
+              ChangeNotifierProvider.value(value: navProvider),
+            ],
+            child: MaterialApp(
+              home: Scaffold(
+                body: MultiOrderManagementDialog(
+                  table: awaitingTable,
+                  enableDynamicFetch: false,
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.pump();
+
+        expect(find.text('Reserved at'), findsOneWidget);
+        expect(find.text('1 Dec, 10:15 AM'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Awaiting Order displays dash instead of live DateTime.now() when no timestamp exists',
+      (WidgetTester tester) async {
+        const awaitingTable = RestaurantTable(
+          id: 'table-await-ts-2',
+          name: 'Table 4',
+          capacity: 10,
+          location: 'Urban Spice',
+          status: TableStatus.reserved,
+          kotGenerated: false,
+          billGenerated: false,
+          activeOrders: [
+            ActiveOrder(
+              orderId: 'order-await-ts-2',
+              generatedOrderNo: 'OD/UR/011226/0002',
+              orderStatus: 'Order Placed',
+              isBilled: false,
+            ),
+          ],
+        );
+
+        tableProvider.tables.add(awaitingTable);
+
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider.value(value: tableProvider),
+              ChangeNotifierProvider.value(value: cartProvider),
+              ChangeNotifierProvider.value(value: navProvider),
+            ],
+            child: const MaterialApp(
+              home: Scaffold(
+                body: MultiOrderManagementDialog(
+                  table: awaitingTable,
+                  enableDynamicFetch: false,
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.pump();
+
+        expect(find.text('Reserved at'), findsOneWidget);
+        expect(find.text('—'), findsOneWidget);
+      },
+    );
   });
 }

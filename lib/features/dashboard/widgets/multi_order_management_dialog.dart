@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
+import 'package:restaurant_pos_system/core/utils/date_time_formatter.dart';
 import 'package:restaurant_pos_system/core/utils/guid_helper.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:restaurant_pos_system/data/models/restaurant_table.dart';
@@ -51,6 +52,7 @@ class OrderDynamicInfo {
   final OrderKitchenStatus kitchenStatus;
   final String kitchenStatusText;
   final List<String> itemNamesPreview;
+  final DateTime? createdAt;
   final bool isLoaded;
 
   const OrderDynamicInfo({
@@ -69,6 +71,7 @@ class OrderDynamicInfo {
     required this.kitchenStatus,
     required this.kitchenStatusText,
     this.itemNamesPreview = const [],
+    this.createdAt,
     this.isLoaded = false,
   });
 
@@ -190,6 +193,8 @@ class _MultiOrderManagementDialogState
     }
   }
 
+  final Map<String, DateTime> _resolvedCreatedAtByOrderId = {};
+
   /// Dynamically load full order line details, live kitchen statuses, and payment states
   Future<void> _loadDynamicOrdersData({bool silent = false}) async {
     if (!mounted) return;
@@ -224,6 +229,10 @@ class _MultiOrderManagementDialogState
             String? resolvedBillId =
                 order.billId ?? HiveService.getOrderBillId(order.orderId);
             String? resolvedBillNumber;
+            DateTime? resolvedCreatedAt =
+                order.createdAt ??
+                HiveService.getOrderTimestamp(order.orderId) ??
+                HiveService.getOrderTimestamp(order.generatedOrderNo);
             bool isActuallyBilled = order.isBilled;
             bool isActuallyPaid = false;
             final List<String> topItems = [];
@@ -251,6 +260,9 @@ class _MultiOrderManagementDialogState
                   headData.generatedBillNo!.trim().isNotEmpty) {
                 resolvedBillNumber = headData.generatedBillNo!.trim();
               }
+              resolvedCreatedAt ??= DateTimeFormatter.parseDateTime(
+                headData.createdOn,
+              );
 
               if (headData.isBilled == true) {
                 isActuallyBilled = true;
@@ -263,6 +275,9 @@ class _MultiOrderManagementDialogState
               totalItemsInList = orderDetailList.length;
 
               for (final line in orderDetailList) {
+                resolvedCreatedAt ??= DateTimeFormatter.parseDateTime(
+                  line.createdOn,
+                );
                 final qty = line.productQty ?? 1;
                 itemCount += qty;
 
@@ -297,6 +312,19 @@ class _MultiOrderManagementDialogState
                 } else if (line.kotNo != null && line.kotNo!.isNotEmpty) {
                   kotCount++;
                 }
+              }
+            }
+
+            if (resolvedCreatedAt != null) {
+              await HiveService.saveOrderTimestamp(
+                order.orderId,
+                resolvedCreatedAt,
+              );
+              if (order.generatedOrderNo.isNotEmpty) {
+                await HiveService.saveOrderTimestamp(
+                  order.generatedOrderNo,
+                  resolvedCreatedAt,
+                );
               }
             }
 
@@ -393,6 +421,7 @@ class _MultiOrderManagementDialogState
                 kitchenStatus: kitchenStatus,
                 kitchenStatusText: kitchenStatusText,
                 itemNamesPreview: topItems,
+                createdAt: resolvedCreatedAt,
                 isLoaded: true,
               ),
             );
@@ -419,12 +448,79 @@ class _MultiOrderManagementDialogState
                 kitchenStatusText: order.orderStatus.isNotEmpty
                     ? order.orderStatus
                     : 'Order Placed',
+                createdAt:
+                    order.createdAt ??
+                    HiveService.getOrderTimestamp(order.orderId) ??
+                    HiveService.getOrderTimestamp(order.generatedOrderNo),
                 isLoaded: true,
               ),
             );
           }
         }),
       );
+
+      final Map<String, DateTime> backfilledTimestamps = {};
+      final missingOrderIds = results
+          .where((e) => e.value.createdAt == null)
+          .map((e) => e.key.toLowerCase().trim())
+          .toSet();
+
+      if (missingOrderIds.isNotEmpty && tableProvider.outletId > 0) {
+        try {
+          final now = DateTime.now();
+          final headList = await ApiService.getOrderHeadList(
+            outletId: tableProvider.outletId,
+            from: now.subtract(const Duration(days: 30)),
+            to: now.add(const Duration(days: 1)),
+          );
+          if (headList != null && headList.isNotEmpty) {
+            final Map<String, DateTime> byIdOrNo = {};
+            for (final row in headList) {
+              final rawCreated =
+                  row['createdOn'] ??
+                  row['orderDate'] ??
+                  row['createdDate'] ??
+                  row['createdAt'];
+              final parsed = DateTimeFormatter.parseDateTime(rawCreated);
+              if (parsed == null) continue;
+              for (final keyField in [
+                row['orderId'],
+                row['orderHeadId'],
+                row['id'],
+                row['generatedOrderNo'],
+                row['orderNo'],
+                row['orderNumber'],
+              ]) {
+                final k = keyField?.toString().trim().toLowerCase();
+                if (k != null && k.isNotEmpty) {
+                  byIdOrNo[k] = parsed;
+                }
+              }
+            }
+            for (final order in currentTable.activeOrders) {
+              final normId = order.orderId.trim().toLowerCase();
+              if (!missingOrderIds.contains(normId)) continue;
+              final matched =
+                  byIdOrNo[normId] ??
+                  byIdOrNo[order.generatedOrderNo.trim().toLowerCase()];
+              if (matched != null) {
+                backfilledTimestamps[normId] = matched;
+                await HiveService.saveOrderTimestamp(order.orderId, matched);
+                if (order.generatedOrderNo.isNotEmpty) {
+                  await HiveService.saveOrderTimestamp(
+                    order.generatedOrderNo,
+                    matched,
+                  );
+                }
+              }
+            }
+          }
+        } catch (e) {
+          debugPrint(
+            '[MultiOrderDialog] Error backfilling order timestamps: $e',
+          );
+        }
+      }
 
       if (mounted) {
         final latestTable = tableProvider.tables.firstWhere(
@@ -436,11 +532,20 @@ class _MultiOrderManagementDialogState
             .toSet();
         setState(() {
           for (final entry in results) {
-            if (latestActiveIds.contains(entry.key.toLowerCase().trim())) {
+            final normId = entry.key.toLowerCase().trim();
+            if (latestActiveIds.contains(normId)) {
               _dynamicDataMap[entry.key] = entry.value;
+              final ts = entry.value.createdAt ?? backfilledTimestamps[normId];
+              if (ts != null) {
+                _resolvedCreatedAtByOrderId[normId] = ts;
+              }
             }
           }
           _dynamicDataMap.removeWhere(
+            (orderId, _) =>
+                !latestActiveIds.contains(orderId.toLowerCase().trim()),
+          );
+          _resolvedCreatedAtByOrderId.removeWhere(
             (orderId, _) =>
                 !latestActiveIds.contains(orderId.toLowerCase().trim()),
           );
@@ -1083,15 +1188,25 @@ class _MultiOrderManagementDialogState
     );
   }
 
+  static const List<String> _shortMonths = [
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  ];
+
+  String _formatDateAndTime(DateTime dateTime) {
+    final local = dateTime.toLocal();
+    final monthStr = _shortMonths[local.month - 1];
+    final hour = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    final minute = local.minute.toString().padLeft(2, '0');
+    final ampm = local.hour >= 12 ? 'PM' : 'AM';
+    return '${local.day} $monthStr, $hour:$minute $ampm';
+  }
+
   String _formatReservationDateTime(ReservationInfo? info) {
     if (info != null) {
       final date = info.reservationDate;
-      final months = [
-        'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-        'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-      ];
       final monthStr = (date.month >= 1 && date.month <= 12)
-          ? months[date.month - 1]
+          ? _shortMonths[date.month - 1]
           : '';
       final timeStr = info.startTime.isNotEmpty ? info.startTime : '';
       if (timeStr.isNotEmpty) {
@@ -1099,16 +1214,24 @@ class _MultiOrderManagementDialogState
       }
       return '${date.day} $monthStr';
     }
-    final now = DateTime.now();
-    final months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-    ];
-    final monthStr = months[now.month - 1];
-    final hour = now.hour % 12 == 0 ? 12 : now.hour % 12;
-    final minute = now.minute.toString().padLeft(2, '0');
-    final ampm = now.hour >= 12 ? 'PM' : 'AM';
-    return '${now.day} $monthStr, $hour:$minute $ampm';
+    return '—';
+  }
+
+  String _formatOrderReservedAt(
+    RestaurantTable table,
+    ActiveOrder order,
+    OrderDynamicInfo? dynamicInfo,
+  ) {
+    final orderCreatedAt =
+        dynamicInfo?.createdAt ??
+        _resolvedCreatedAtByOrderId[order.orderId.toLowerCase().trim()] ??
+        order.createdAt ??
+        HiveService.getOrderTimestamp(order.orderId) ??
+        HiveService.getOrderTimestamp(order.generatedOrderNo);
+    if (orderCreatedAt != null) {
+      return _formatDateAndTime(orderCreatedAt);
+    }
+    return _formatReservationDateTime(table.reservationInfo);
   }
 
   Widget _buildReservedTableCard(
@@ -1544,7 +1667,11 @@ class _MultiOrderManagementDialogState
                             ),
                             const SizedBox(height: 1),
                             Text(
-                              _formatReservationDateTime(table.reservationInfo),
+                              _formatOrderReservedAt(
+                                table,
+                                order,
+                                dynamicInfo,
+                              ),
                               style: TextStyle(
                                 fontSize: 13,
                                 fontWeight: FontWeight.w800,

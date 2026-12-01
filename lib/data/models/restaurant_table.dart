@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:restaurant_pos_system/core/utils/date_time_formatter.dart';
 
 import 'order_channel_list_api_response_model.dart' as new_api;
 import 'tables_api_response_model.dart' as legacy_api;
@@ -179,6 +180,9 @@ class ActiveOrder {
   /// The generated KOT ticket number if available (e.g. KT/ME/161126/0010)
   final String? kotNumber;
 
+  /// Actual order creation / table reservation timestamp if known.
+  final DateTime? createdAt;
+
   const ActiveOrder({
     required this.orderId,
     required this.generatedOrderNo,
@@ -189,6 +193,7 @@ class ActiveOrder {
     this.totalChild,
     this.isKotCreated = false,
     this.kotNumber,
+    this.createdAt,
   });
 
   /// Guests on this order, or null when the server has not sent the counts.
@@ -222,6 +227,7 @@ class ActiveOrder {
     int? totalChild,
     bool? isKotCreated,
     String? kotNumber,
+    DateTime? createdAt,
   }) {
     return ActiveOrder(
       orderId: orderId ?? this.orderId,
@@ -233,6 +239,7 @@ class ActiveOrder {
       totalChild: totalChild ?? this.totalChild,
       isKotCreated: isKotCreated ?? this.isKotCreated,
       kotNumber: kotNumber ?? this.kotNumber,
+      createdAt: createdAt ?? this.createdAt,
     );
   }
 
@@ -245,6 +252,7 @@ class ActiveOrder {
       isBilled: orderList.isBilled ?? false,
       totalAdult: orderList.totalAdult,
       totalChild: orderList.totalChild,
+      createdAt: DateTimeFormatter.parseDateTime(orderList.createdOn),
     );
   }
 
