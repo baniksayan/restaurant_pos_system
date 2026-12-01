@@ -1691,23 +1691,10 @@ class BillSuccessDialog extends StatelessWidget {
           }
         }
 
-        // Only mark table channel Available on the server if this was the last
-        // active order on the table — another party may still be dining!
-        if (tableId != null && tableId!.isNotEmpty) {
-          final hostTable = tableProvider.tables
-              .where((t) => GuidHelper.areEqual(t.id, tableId))
-              .firstOrNull;
-          if (hostTable == null || !hostTable.hasActiveOrders) {
-            try {
-              await ApiService.updateOrderChannelStatus(
-                orderChannelId: tableId!,
-                channelStatusId: 0,
-                status: 'Available',
-              );
-            } catch (_) {}
-          }
-        }
-
+        // Note: Do NOT call Setting/UpdateOrderChannelStatus(channelStatusId: 0)
+        // when settling an order — that endpoint modifies/deactivates the physical
+        // OrderChannel configuration. `refreshTables()` fetches OrderChannelListByType,
+        // keeping the physical table and marking it Available if no orders remain.
         await tableProvider.refreshTables();
       } catch (e) {
         debugPrint('BillSuccessDialog - Error releasing table: $e');

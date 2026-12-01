@@ -1208,12 +1208,17 @@ void main() {
         'order-b-2',
       );
       expect(deletedSecond, isTrue);
-      expect(vacatedChannelStatusId, equals(0));
+      // Must NEVER call Setting/UpdateOrderChannelStatus(channelStatusId: 0),
+      // which deactivates/deletes the physical table in backend configuration.
+      expect(vacatedChannelStatusId, isNull);
+      expect(mobileB.tables, hasLength(1));
+      expect(mobileB.tables.first.id, equals('table-sync-2'));
       expect(mobileB.tables.first.hasActiveOrders, isFalse);
       expect(mobileB.tables.first.status, equals(TableStatus.available));
 
-      // Mobile A refreshes and sees table 2 empty & available
+      // Mobile A refreshes and sees table 2 still present, empty & available
       await mobileA.refreshTables(silent: true);
+      expect(mobileA.tables, hasLength(1));
       expect(mobileA.tables.first.hasActiveOrders, isFalse);
       expect(mobileA.tables.first.status, equals(TableStatus.available));
     });
@@ -1488,6 +1493,99 @@ void main() {
 
         expect(find.text('Reserved at'), findsOneWidget);
         expect(find.text('—'), findsOneWidget);
+      },
+    );
+
+    test(
+      'removeOrderFromTable and clearTable keep physical table Available and never invoke channel deactivation (channelStatusId: 0)',
+      () async {
+        final serverOrders = <ActiveOrder>[
+          const ActiveOrder(
+            orderId: 'grp-1',
+            generatedOrderNo: 'OD/T/001',
+            orderStatus: 'Order Placed',
+            isBilled: false,
+          ),
+          const ActiveOrder(
+            orderId: 'grp-2',
+            generatedOrderNo: 'OD/T/002',
+            orderStatus: 'In Progress',
+            isBilled: false,
+            kotNumber: 'KOT-2',
+          ),
+        ];
+
+        var channelDeactivationCalled = false;
+
+        final provider = TableProvider(
+          checkInternet: () async => true,
+          fetchTablesApi: ({
+            required String token,
+            required int outletId,
+            String? locationName,
+          }) async =>
+              [
+            RestaurantTable(
+              id: 'tbl-keep-1',
+              name: 'Table 4',
+              capacity: 6,
+              location: 'Salt Lake',
+              status: serverOrders.isEmpty
+                  ? TableStatus.available
+                  : TableStatus.kotGenerated,
+              kotGenerated: serverOrders.any((o) => o.hasKotGenerated),
+              billGenerated: false,
+              activeOrders: List<ActiveOrder>.from(serverOrders),
+            ),
+          ],
+          updateOrderHeadStatusApi: ({
+            String? token,
+            required String orderHeadId,
+            required int statusId,
+            String? orderId,
+            String? status,
+            String? tableId,
+          }) async {
+            serverOrders.removeWhere((o) => o.orderId == orderHeadId);
+            return {'isSuccess': true, 'statusCode': 200};
+          },
+          updateOrderChannelStatusApi: ({
+            String? token,
+            required String orderChannelId,
+            required int channelStatusId,
+            required String status,
+          }) async {
+            channelDeactivationCalled = true;
+            return {'isSuccess': true, 'statusCode': 200};
+          },
+          authTokenGetter: () => 'tok-1',
+          outletIdGetter: () => 101,
+          skipPaymentReconciliation: true,
+        );
+        addTearDown(provider.stopPolling);
+
+        await provider.initializeTables();
+        expect(provider.tables, hasLength(1));
+
+        // Removing guest group 1 keeps group 2 intact and leaves table occupied
+        final removedOne = await provider.removeOrderFromTable('tbl-keep-1', 'grp-1');
+        expect(removedOne, isTrue);
+        expect(channelDeactivationCalled, isFalse);
+        expect(provider.tables, hasLength(1));
+        expect(
+          provider.tables.first.activeOrders.map((o) => o.orderId).toList(),
+          equals(['grp-2']),
+        );
+        expect(provider.tables.first.status, equals(TableStatus.kotGenerated));
+
+        // Removing the last guest group leaves the physical table intact & Available
+        final removedLast = await provider.removeOrderFromTable('tbl-keep-1', 'grp-2');
+        expect(removedLast, isTrue);
+        expect(channelDeactivationCalled, isFalse);
+        expect(provider.tables, hasLength(1));
+        expect(provider.tables.first.name, equals('Table 4'));
+        expect(provider.tables.first.activeOrders, isEmpty);
+        expect(provider.tables.first.status, equals(TableStatus.available));
       },
     );
   });

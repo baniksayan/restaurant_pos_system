@@ -568,8 +568,12 @@ class ApiService {
     }
   }
 
-  /// Update an order channel's (table's) status (Setting/UpdateOrderChannelStatus).
-  /// Sets table channelstatusId to 0 (Available) when vacated.
+  /// Update an order channel's (physical table's) configuration status (`Setting/UpdateOrderChannelStatus`).
+  ///
+  /// Only use for physical table configuration state (e.g. removing/disabling a
+  /// damaged or out-of-use table from restaurant configuration). Do NOT call
+  /// this with `channelStatusId: 0` when cancelling or settling orders, as it can
+  /// deactivate the physical table instead of making it Available.
   static Future<Map<String, dynamic>?> updateOrderChannelStatus({
     String? token,
     required String orderChannelId,

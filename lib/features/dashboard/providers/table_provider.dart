@@ -1056,55 +1056,13 @@ class TableProvider extends ChangeNotifier {
       // Clear local per-order artifacts only AFTER backend confirmed removal.
       await _clearOrderLocalArtifacts(orderId, isPaidInFull: isPaidInFull);
 
-      // Check whether the host table now has zero active orders on backend.
-      final bool isTableNowEmpty;
-      if (verifiedTables != null && verifiedTables.isNotEmpty) {
-        final serverTable = verifiedTables.firstWhere(
-          (t) => GuidHelper.areEqual(t.id, tableId),
-          orElse: () => RestaurantTable(
-            id: tableId,
-            name: '',
-            capacity: 0,
-            location: '',
-            status: TableStatus.available,
-            kotGenerated: false,
-            billGenerated: false,
-          ),
-        );
-        isTableNowEmpty = !serverTable.activeOrders.any(
-          (o) => o.orderId.isNotEmpty && !isOrderSettled(o.orderId),
-        );
-      } else {
-        final tableIdx =
-            _tables.indexWhere((t) => GuidHelper.areEqual(t.id, tableId));
-        if (tableIdx != -1) {
-          final remainingOrders = _tables[tableIdx]
-              .activeOrders
-              .where((o) => !GuidHelper.areEqual(o.orderId, orderId))
-              .toList();
-          isTableNowEmpty = remainingOrders.isEmpty;
-        } else {
-          isTableNowEmpty = false;
-        }
-      }
-
-      if (isTableNowEmpty) {
-        try {
-          await _updateOrderChannelStatusApi(
-            token: token,
-            orderChannelId: tableId,
-            channelStatusId: 0,
-            status: 'Available',
-          );
-          if (canVerifyFromServer) {
-            final postVacateTables = await fetchFreshTables();
-            if (postVacateTables != null && postVacateTables.isNotEmpty) {
-              verifiedTables = postVacateTables;
-            }
-          }
-        } catch (_) {}
-      }
-
+      // Do NOT call `Setting/UpdateOrderChannelStatus` (channelStatusId: 0) when
+      // vacating orders: on the backend that endpoint updates/deactivates the
+      // physical table configuration (`OrderChannel`) rather than order state,
+      // which caused the table itself to disappear from `OrderChannelListByType`.
+      // Once active orders are cancelled/settled via `UpdateOrderHeadStatus`,
+      // `OrderChannelListByType` retains the physical table and derives
+      // `TableStatus.available` automatically when `activeOrders` is empty.
       if (verifiedTables != null && verifiedTables.isNotEmpty) {
         _applyAuthoritativeTables(verifiedTables);
       } else {
@@ -1166,14 +1124,22 @@ class TableProvider extends ChangeNotifier {
       final ordersToClear =
           List<ActiveOrder>.from(_tables[tableIndex].activeOrders);
       if (ordersToClear.isEmpty) {
-        try {
-          await _updateOrderChannelStatusApi(
-            token: token,
-            orderChannelId: tableId,
-            channelStatusId: 0,
-            status: 'Available',
-          );
-        } catch (_) {}
+        // Table already has no active orders — refresh from server so it renders Available
+        // without calling Setting/UpdateOrderChannelStatus(0) (which disables the physical table).
+        if (canVerifyFromServer) {
+          final verified = await fetchFreshTables();
+          if (verified != null && verified.isNotEmpty) {
+            _applyAuthoritativeTables(verified);
+            return true;
+          }
+        }
+        final tableIdx =
+            _tables.indexWhere((t) => GuidHelper.areEqual(t.id, tableId));
+        if (tableIdx != -1) {
+          _tables[tableIdx] = _withRecomputedOrders(_tables[tableIdx], []);
+          _error = null;
+          notifyListeners();
+        }
         return true;
       }
 
@@ -1259,21 +1225,6 @@ class TableProvider extends ChangeNotifier {
 
       debugPrint('[TableProvider] clearTable verified by server for table $tableId');
 
-      try {
-        await _updateOrderChannelStatusApi(
-          token: token,
-          orderChannelId: tableId,
-          channelStatusId: 0,
-          status: 'Available',
-        );
-        if (canVerifyFromServer) {
-          final postVacateTables = await fetchFreshTables();
-          if (postVacateTables != null && postVacateTables.isNotEmpty) {
-            verifiedTables = postVacateTables;
-          }
-        }
-      } catch (_) {}
-
       if (verifiedTables != null && verifiedTables.isNotEmpty) {
         _applyAuthoritativeTables(verifiedTables);
       } else {
@@ -1290,6 +1241,47 @@ class TableProvider extends ChangeNotifier {
     } catch (e) {
       debugPrint('[TableProvider] Error clearing table $tableId: $e');
       _error = 'Error clearing table: $e';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Explicitly deactivate/remove a physical table from the restaurant's table
+  /// configuration (e.g. broken or permanently out of service).
+  ///
+  /// Never call this when cancelling orders or vacating guests — use
+  /// [removeOrderFromTable] or [clearTable] instead so the table becomes
+  /// [TableStatus.available] again.
+  Future<bool> deletePhysicalTable(String tableId) async {
+    try {
+      final isConnected = await _checkInternet();
+      if (!isConnected) {
+        _error = 'No internet connection. Cannot delete table.';
+        notifyListeners();
+        return false;
+      }
+
+      final token = _getAuthToken();
+      final response = await _updateOrderChannelStatusApi(
+        token: token,
+        orderChannelId: tableId,
+        channelStatusId: 0,
+        status: 'Inactive',
+      );
+      if (!_isApiSuccessResponse(response)) {
+        _error =
+            response?['message']?.toString() ?? 'Failed to remove table.';
+        notifyListeners();
+        return false;
+      }
+
+      _tables.removeWhere((t) => GuidHelper.areEqual(t.id, tableId));
+      _error = null;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      debugPrint('[TableProvider] Error deleting physical table $tableId: $e');
+      _error = 'Error deleting table: $e';
       notifyListeners();
       return false;
     }
