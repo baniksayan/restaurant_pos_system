@@ -46,11 +46,23 @@ class PendingBill {
   /// Anything not fully settled still needs collecting.
   bool get isOutstanding => isPaid != 2 && effectiveDueAmount > 0.004;
 
-  bool get isPartiallyPaid => isPaid == 1 || (effectivePaidAmount > 0.004 && effectiveDueAmount > 0.004);
+  bool get isPartiallyPaid =>
+      isPaid == 1 ||
+      (!isFullyPaid && paymentStatus.trim().toLowerCase().contains('partial')) ||
+      (effectivePaidAmount > 0.004 && effectiveDueAmount > 0.004);
 
-  bool get isFullyPaid => isPaid == 2 || (amount > 0.004 && effectiveDueAmount <= 0.004);
+  bool get isFullyPaid {
+    final status = paymentStatus.trim().toLowerCase();
+    return isPaid == 2 ||
+        status == 'paid' ||
+        status == 'settled' ||
+        status == 'completed' ||
+        (amount > 0.004 && effectiveDueAmount <= 0.004);
+  }
 
-  bool get isUnpaid => isPaid == 0 && effectivePaidAmount <= 0.004;
+  bool get isPaidOrPartiallyPaid => isFullyPaid || isPartiallyPaid;
+
+  bool get isUnpaid => !isFullyPaid && !isPartiallyPaid;
 
   /// The actual outstanding due balance that the customer still needs to pay.
   double get effectiveDueAmount {
@@ -222,15 +234,17 @@ class PendingBill {
       effectiveBalance = totalAmount;
     }
 
-    // Unify status and balance calculations
+    // Unify status and balance calculations without erasing server-reported Partially Paid status
     if (totalAmount > 0.004 && effectiveBalance <= 0.004 && effectivePaid >= totalAmount - 0.004) {
       isPaidVal = 2;
       effectiveBalance = 0.0;
     } else if (effectivePaid > 0.004 && effectiveBalance > 0.004) {
       isPaidVal = 1;
-    } else if (effectivePaid <= 0.004) {
+    } else if (effectivePaid <= 0.004 && isPaidVal == 0) {
       isPaidVal = 0;
       effectiveBalance = totalAmount;
+    } else if (isPaidVal == 1 && effectiveBalance <= 0 && totalAmount > 0) {
+      effectiveBalance = totalAmount - effectivePaid;
     }
 
     final billId = (json['billId'] ?? '').toString();
@@ -241,15 +255,28 @@ class PendingBill {
             '')
         .toString();
 
-    DateTime? parsedDate = DateTimeFormatter.parseDateTime(
-      json['paidDate'] ??
-          json['billDate'] ??
-          json['billDateTime'] ??
-          json['createdOn'] ??
-          json['billCreatedOn'] ??
-          json['paymentDate'] ??
-          json['orderDate'],
-    );
+    DateTime? firstParsedDate;
+    DateTime? parsedDateWithTime;
+    for (final rawCandidate in [
+      json['paidDate'],
+      json['billDateTime'],
+      json['billDate'],
+      json['createdOn'],
+      json['billCreatedOn'],
+      json['paymentDate'],
+      json['createdDate'],
+      json['createdAt'],
+      json['orderDate'],
+    ]) {
+      final candidate = DateTimeFormatter.parseDateTime(rawCandidate);
+      if (candidate == null) continue;
+      firstParsedDate ??= candidate;
+      if (DateTimeFormatter.hasTime(candidate)) {
+        parsedDateWithTime = candidate;
+        break;
+      }
+    }
+    DateTime? parsedDate = parsedDateWithTime ?? firstParsedDate;
 
     // If API returned midnight 00:00:00 or null, check Hive for dynamic first bill timing
     final hasRealTime = parsedDate != null &&

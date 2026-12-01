@@ -36,7 +36,14 @@ import 'package:restaurant_pos_system/shared/widgets/layout/shimmer_effect.dart'
 /// - Pixel-perfect synchronized shimmer skeleton loading states.
 /// - Thermal PDF generation & printing preview dialogs.
 class ReprintView extends StatefulWidget {
-  const ReprintView({super.key});
+  final List<PendingBill>? initialBills;
+  final bool enableInitialLoad;
+
+  const ReprintView({
+    super.key,
+    this.initialBills,
+    this.enableInitialLoad = true,
+  });
 
   @override
   State<ReprintView> createState() => _ReprintViewState();
@@ -87,15 +94,25 @@ class _ReprintViewState extends State<ReprintView> {
     _billsSearchController = TextEditingController();
     _kotsSearchController = TextEditingController();
 
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _loadBills();
-      _loadKots();
-    });
+    if (widget.initialBills != null) {
+      _rawBills = List<PendingBill>.from(widget.initialBills!);
+      _loadingBills = false;
+    }
 
-    // Auto-update elapsed time every 30 seconds for live freshness
-    _liveTicker = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted) setState(() {});
-    });
+    if (widget.enableInitialLoad) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _loadBills();
+        _loadKots();
+      });
+
+      // Auto-update elapsed time every 30 seconds for live freshness
+      _liveTicker = Timer.periodic(const Duration(seconds: 30), (_) {
+        if (mounted) setState(() {});
+      });
+    } else {
+      _loadingBills = false;
+      _loadingKots = false;
+    }
   }
 
   @override
@@ -126,6 +143,11 @@ class _ReprintViewState extends State<ReprintView> {
     );
 
     return _rawBills.where((bill) {
+      // 0. Only show Paid and Partially Paid bills (never unpaid bills)
+      if (!bill.isPaidOrPartiallyPaid) {
+        return false;
+      }
+
       // 1. Date Filter
       final bDate = bill.billDate;
       if (bDate != null) {
@@ -339,12 +361,83 @@ class _ReprintViewState extends State<ReprintView> {
         return;
       }
 
-      bills.sort(
+      // Only keep Paid and Partially Paid bills in Reprint Bills
+      var visibleBills =
+          bills.where((b) => b.isPaidOrPartiallyPaid).toList();
+
+      // Backfill real clock time (HH:mm:ss) from OrderHeadList when GetBillForReprint omits time
+      final needsTimeBackfill = visibleBills.any(
+        (b) => b.billDate == null || !b.hasTime,
+      );
+      if (needsTimeBackfill) {
+        try {
+          final headList = await ApiService.getOrderHeadList(
+            outletId: outletId,
+            from: apiFrom,
+            to: apiTo,
+          );
+          if (headList != null && headList.isNotEmpty) {
+            final Map<String, DateTime> headTimeByKey = {};
+            for (final row in headList) {
+              final rawCreated =
+                  row['createdOn'] ??
+                  row['orderDate'] ??
+                  row['createdDate'] ??
+                  row['createdAt'];
+              final parsed = DateTimeFormatter.parseDateTime(rawCreated);
+              if (parsed == null || !DateTimeFormatter.hasTime(parsed)) {
+                continue;
+              }
+              for (final keyField in [
+                row['generatedOrderNo'],
+                row['orderNo'],
+                row['orderNumber'],
+                row['orderId'],
+                row['orderHeadId'],
+              ]) {
+                final k = keyField?.toString().trim().toLowerCase();
+                if (k != null && k.isNotEmpty) {
+                  headTimeByKey[k] = parsed;
+                }
+              }
+            }
+
+            visibleBills = visibleBills.map((bill) {
+              if (bill.billDate != null && bill.hasTime) return bill;
+              final matched =
+                  headTimeByKey[bill.orderNo.trim().toLowerCase()];
+              if (matched == null) return bill;
+              final base = bill.billDate;
+              final combined = base == null
+                  ? matched
+                  : DateTime(
+                      base.year,
+                      base.month,
+                      base.day,
+                      matched.hour,
+                      matched.minute,
+                      matched.second,
+                    );
+              HiveService.saveBillTimestamp(bill.billId, combined);
+              if (bill.billNo.isNotEmpty) {
+                HiveService.saveBillTimestamp(bill.billNo, combined);
+              }
+              if (bill.orderNo.isNotEmpty) {
+                HiveService.saveBillTimestamp(bill.orderNo, combined);
+              }
+              return bill.copyWith(billDate: combined);
+            }).toList();
+          }
+        } catch (_) {}
+      }
+
+      if (!mounted) return;
+      visibleBills.sort(
         (a, b) => (b.billDate ?? DateTime(0)).compareTo(a.billDate ?? DateTime(0)),
       );
       setState(() {
         _loadingBills = false;
-        _rawBills = bills;
+        _rawBills = visibleBills;
         _billsError = null;
       });
     } catch (e) {
@@ -2067,8 +2160,8 @@ class _ReprintBillCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final paid = bill.isPaid == 2;
-    final partiallyPaid = bill.isPaid == 1;
+    final paid = bill.isFullyPaid;
+    final partiallyPaid = !paid && bill.isPartiallyPaid;
     final canReprint = paid;
 
     // Card border color matches payment status:
@@ -2335,28 +2428,36 @@ class _ReprintBillCard extends StatelessWidget {
                         ),
                       ),
                     ),
-                    if (bill.billDate != null)
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.calendar_today_rounded,
-                            size: 12,
-                            color: AppColors.textSecondary,
+                    if (bill.billDate != null) ...[
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerRight,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.calendar_today_rounded,
+                                size: 12,
+                                color: AppColors.textSecondary,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                DateTimeFormatter.formatDateAndTimeWithSeconds(
+                                  bill.billDate!,
+                                ),
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 4),
-                          Text(
-                            bill.hasTime
-                                ? '${DateTimeFormatter.formatDate(bill.billDate!)} at ${DateTimeFormatter.formatTime(bill.billDate!)}'
-                                : DateTimeFormatter.formatDate(bill.billDate!),
-                            style: const TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.textSecondary,
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 12),

@@ -37,7 +37,14 @@ import 'payment_view.dart';
 /// - Hourglass pull-to-refresh via [PremiumRefreshIndicator].
 /// - Synchronized multi-stop shimmer skeleton loading state.
 class PendingPaymentsView extends StatefulWidget {
-  const PendingPaymentsView({super.key});
+  final List<PendingBill>? initialBills;
+  final bool enableInitialLoad;
+
+  const PendingPaymentsView({
+    super.key,
+    this.initialBills,
+    this.enableInitialLoad = true,
+  });
 
   @override
   State<PendingPaymentsView> createState() => _PendingPaymentsViewState();
@@ -59,9 +66,17 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
   void initState() {
     super.initState();
     _searchController = TextEditingController();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _loadBills();
-    });
+    if (widget.initialBills != null) {
+      _rawBills = List<PendingBill>.from(widget.initialBills!);
+      _loading = false;
+    }
+    if (widget.enableInitialLoad) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _loadBills();
+      });
+    } else {
+      _loading = false;
+    }
   }
 
   @override
@@ -1507,7 +1522,7 @@ class _PendingPaymentBillCard extends StatelessWidget {
       border: Border.all(
         color: partial
             ? const Color(0xFFF59E0B).withValues(alpha: 0.35)
-            : AppColors.border,
+            : AppColors.error.withValues(alpha: 0.55),
         width: 1.2,
       ),
       boxShadow: [
@@ -1877,10 +1892,7 @@ class _PendingPaymentBillCard extends StatelessWidget {
                   width: double.infinity,
                   child: FilledButton.icon(
                     style: FilledButton.styleFrom(
-                      backgroundColor:
-                          partial
-                              ? const Color(0xFFD97706)
-                              : AppColors.primary,
+                      backgroundColor: AppColors.primary,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(8),
                       ),

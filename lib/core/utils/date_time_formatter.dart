@@ -60,6 +60,25 @@ class DateTimeFormatter {
     return '$hour12:$m $period';
   }
 
+  /// Format time as HH:mm:ss (24-hour clock with seconds).
+  static String formatTimeWithSeconds(DateTime dateTime) {
+    final dt = dateTime.isUtc ? dateTime.toLocal() : dateTime;
+    final h = dt.hour.toString().padLeft(2, '0');
+    final m = dt.minute.toString().padLeft(2, '0');
+    final s = dt.second.toString().padLeft(2, '0');
+    return '$h:$m:$s';
+  }
+
+  /// Format combined date (DD/MM/YYYY) and time (HH:mm:ss).
+  /// When [dateTime] carries no real clock time (00:00:00), only DD/MM/YYYY is returned.
+  static String formatDateAndTimeWithSeconds(DateTime dateTime) {
+    final dt = dateTime.isUtc ? dateTime.toLocal() : dateTime;
+    if (!hasTime(dt)) {
+      return formatDate(dt);
+    }
+    return '${formatDate(dt)} at ${formatTimeWithSeconds(dt)}';
+  }
+
   /// Format combined date and time.
   /// If the date has no real time (midnight 00:00:00), only the date is returned,
   /// preventing misleading "at 0:00" output.
@@ -178,4 +197,6 @@ extension DateTimeFormattingExtension on DateTime {
 
   String toFormattedDate() => DateTimeFormatter.formatDate(this);
   String toFormattedTime() => DateTimeFormatter.formatTime(this);
+  String toFormattedTimeWithSeconds() =>
+      DateTimeFormatter.formatTimeWithSeconds(this);
 }

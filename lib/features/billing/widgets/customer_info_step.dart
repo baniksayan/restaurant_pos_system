@@ -39,8 +39,19 @@ class CustomerInfoResult {
 /// [GenerateBillSummaryDialog].
 class CustomerInfoStep extends StatefulWidget {
   final String orderNumber;
+  final String? initialPhone;
+  final String? initialFirstName;
+  final String? initialLastName;
+  final String? initialCustomerId;
 
-  const CustomerInfoStep({super.key, required this.orderNumber});
+  const CustomerInfoStep({
+    super.key,
+    required this.orderNumber,
+    this.initialPhone,
+    this.initialFirstName,
+    this.initialLastName,
+    this.initialCustomerId,
+  });
 
   static Future<CustomerInfoResult?> show(
     BuildContext context, {
@@ -97,6 +108,18 @@ class _CustomerInfoStepState extends State<CustomerInfoStep> {
       orElse: () => countries.first,
     );
     _countryCode = '+${_selectedCountry.dialCode}';
+    if (widget.initialPhone != null && widget.initialPhone!.isNotEmpty) {
+      _phoneController.text = widget.initialPhone!;
+      _lastLookedUpNumber = widget.initialPhone!.replaceAll(RegExp(r'\D'), '');
+    }
+    if (widget.initialFirstName != null &&
+        widget.initialFirstName!.isNotEmpty) {
+      _firstNameController.text = widget.initialFirstName!;
+    }
+    if (widget.initialLastName != null && widget.initialLastName!.isNotEmpty) {
+      _lastNameController.text = widget.initialLastName!;
+    }
+    _customerId = widget.initialCustomerId;
   }
 
   @override
@@ -111,12 +134,35 @@ class _CustomerInfoStepState extends State<CustomerInfoStep> {
     super.dispose();
   }
 
+  void _dismissKeyboard() {
+    FocusScope.of(context).unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
+  }
+
+  void _clearPhoneNumber() {
+    HapticHelper.triggerFeedback();
+    _debounce?.cancel();
+    final hadExistingCustomer = _customerId != null;
+    _phoneController.clear();
+    _lastLookedUpNumber = null;
+    setState(() {
+      _customerId = null;
+      if (hadExistingCustomer) {
+        _firstNameController.clear();
+        _lastNameController.clear();
+      }
+    });
+  }
+
   void _onPhoneChanged(String number) {
     final digits = number.replaceAll(RegExp(r'\D'), '');
     if (_customerId != null && digits != _lastLookedUpNumber) {
       setState(() {
         _customerId = null;
       });
+    }
+    if (digits.isEmpty) {
+      _lastLookedUpNumber = null;
     }
 
     _debounce?.cancel();
@@ -179,6 +225,7 @@ class _CustomerInfoStepState extends State<CustomerInfoStep> {
 
   void _continue() {
     HapticHelper.triggerFeedback();
+    _dismissKeyboard();
     final digits = _phoneController.text.trim().replaceAll(RegExp(r'\D'), '');
     Navigator.of(context).pop(
       CustomerInfoResult(
@@ -193,6 +240,7 @@ class _CustomerInfoStepState extends State<CustomerInfoStep> {
 
   void _skip() {
     HapticHelper.triggerFeedback();
+    _dismissKeyboard();
     Navigator.of(context).pop(
       const CustomerInfoResult(
         phone: '',
@@ -206,366 +254,526 @@ class _CustomerInfoStepState extends State<CustomerInfoStep> {
   @override
   Widget build(BuildContext context) {
     final size = MediaQuery.sizeOf(context);
+    final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
     final isTablet = size.width >= 600;
+    final double baseMaxHeight = isTablet ? 700 : 620;
 
-    final cleanOrderNo = widget.orderNumber.replaceFirst(RegExp(r'^#+'), '').trim();
+    final cleanOrderNo =
+        widget.orderNumber.replaceFirst(RegExp(r'^#+'), '').trim();
     final badgeOrderText = cleanOrderNo.isNotEmpty ? '#$cleanOrderNo' : '#OD';
 
     return Material(
       type: MaterialType.transparency,
-      child: Stack(
-        children: [
-          // Fullscreen Minimal Backdrop Blur matching GenerateBillSummaryDialog
-          Positioned.fill(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 3.5, sigmaY: 3.5),
-              child: Container(color: Colors.black.withValues(alpha: 0.12)),
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTap: _dismissKeyboard,
+        child: Stack(
+          children: [
+            // Fullscreen Minimal Backdrop Blur matching GenerateBillSummaryDialog
+            Positioned.fill(
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 3.5, sigmaY: 3.5),
+                child: Container(color: Colors.black.withValues(alpha: 0.12)),
+              ),
             ),
-          ),
 
-          // Main Frosted Glassmorphic Modal Card
-          SafeArea(
-            child: Center(
-              child: Container(
-                width: isTablet ? size.width * 0.72 : size.width * 0.90,
-                constraints: BoxConstraints(
-                  maxWidth: isTablet ? 600 : 440,
-                  maxHeight: isTablet ? 700 : 620,
-                ),
-                margin: EdgeInsets.symmetric(
-                  horizontal: isTablet ? 24 : 12,
-                  vertical: isTablet ? 20 : 12,
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(24),
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.70),
-                        borderRadius: BorderRadius.circular(24),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.85),
-                          width: 1.5,
+            // Main Frosted Glassmorphic Modal Card (lifts smoothly above keyboard)
+            SafeArea(
+              child: AnimatedPadding(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                padding: EdgeInsets.only(bottom: viewInsetsBottom),
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final verticalMargin = isTablet ? 40.0 : 24.0;
+                    final maxHeight = (constraints.maxHeight - verticalMargin)
+                        .clamp(180.0, baseMaxHeight);
+                    return Center(
+                      child: Container(
+                        width: isTablet ? size.width * 0.72 : size.width * 0.90,
+                        constraints: BoxConstraints(
+                          maxWidth: isTablet ? 600 : 440,
+                          maxHeight: maxHeight,
                         ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.10),
-                            blurRadius: 24,
-                            offset: const Offset(0, 8),
-                          ),
-                        ],
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          // Glass Header Bar
-                          _buildHeader(context, badgeOrderText),
-
-                          // Scrollable Form Content
-                          Flexible(
-                            child: SingleChildScrollView(
-                              padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+                        margin: EdgeInsets.symmetric(
+                          horizontal: isTablet ? 24 : 12,
+                          vertical: isTablet ? 20 : 12,
+                        ),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(24),
+                          child: BackdropFilter(
+                            filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+                            child: Container(
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.70),
+                                borderRadius: BorderRadius.circular(24),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.85),
+                                  width: 1.5,
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.10),
+                                    blurRadius: 24,
+                                    offset: const Offset(0, 8),
+                                  ),
+                                ],
+                              ),
                               child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  // Informational Header Card
-                                  Container(
-                                    width: double.infinity,
-                                    padding: const EdgeInsets.all(12),
-                                    decoration: BoxDecoration(
-                                      color: Colors.white.withValues(alpha: 0.70),
-                                      borderRadius: BorderRadius.circular(14),
-                                      border: Border.all(
-                                        color: Colors.white.withValues(alpha: 0.90),
-                                        width: 1,
+                                  // Glass Header Bar
+                                  _buildHeader(context, badgeOrderText),
+
+                                  // Scrollable Form Content
+                                  Flexible(
+                                    child: SingleChildScrollView(
+                                      keyboardDismissBehavior:
+                                          ScrollViewKeyboardDismissBehavior
+                                              .onDrag,
+                                      padding: const EdgeInsets.fromLTRB(
+                                        16,
+                                        14,
+                                        16,
+                                        14,
                                       ),
-                                    ),
-                                    child: const Row(
-                                      children: [
-                                        Icon(
-                                          Icons.info_outline_rounded,
-                                          size: 16,
-                                          color: AppColors.primary,
-                                        ),
-                                        SizedBox(width: 8),
-                                        Expanded(
-                                          child: Text(
-                                            'Optional — enter phone number to find existing customer, or skip for walk-in.',
-                                            style: TextStyle(
-                                              fontSize: 11.5,
-                                              color: AppColors.textSecondary,
-                                              height: 1.3,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  const SizedBox(height: 14),
-
-                                  // Phone Number Section
-                                  const Text(
-                                    'PHONE NUMBER',
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: AppColors.textSecondary,
-                                      letterSpacing: 0.5,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-
-                                  // Unified Glassmorphic Phone Input Row
-                                  Row(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      // Country Dial Code Selector Pill
-                                      InkWell(
-                                        onTap: () async {
-                                          HapticHelper.triggerFeedback();
-                                          final picked =
-                                              await GlassmorphicCountryPicker.show(
-                                            context,
-                                            selectedCountry: _selectedCountry,
-                                          );
-                                          if (picked != null && mounted) {
-                                            setState(() {
-                                              _selectedCountry = picked;
-                                              _countryCode = '+${picked.dialCode}';
-                                            });
-                                            _onPhoneChanged(_phoneController.text);
-                                          }
-                                        },
-                                        borderRadius: BorderRadius.circular(12),
-                                        child: Container(
-                                          height: 52,
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 10,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: Colors.white.withValues(alpha: 0.85),
-                                            borderRadius: BorderRadius.circular(12),
-                                            border: Border.all(
-                                              color: const Color(0xFFE2E8F0),
-                                              width: 1,
-                                            ),
-                                          ),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Text(
-                                                _selectedCountry.flag,
-                                                style: const TextStyle(fontSize: 20),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          // Informational Header Card
+                                          Container(
+                                            width: double.infinity,
+                                            padding: const EdgeInsets.all(12),
+                                            decoration: BoxDecoration(
+                                              color: Colors.white.withValues(
+                                                alpha: 0.70,
                                               ),
-                                              const SizedBox(width: 6),
-                                              Text(
-                                                '+${_selectedCountry.dialCode}',
-                                                style: const TextStyle(
-                                                  fontSize: 14,
-                                                  fontWeight: FontWeight.w700,
-                                                  color: AppColors.textPrimary,
+                                              borderRadius:
+                                                  BorderRadius.circular(14),
+                                              border: Border.all(
+                                                color: Colors.white.withValues(
+                                                  alpha: 0.90,
+                                                ),
+                                                width: 1,
+                                              ),
+                                            ),
+                                            child: const Row(
+                                              children: [
+                                                Icon(
+                                                  Icons.info_outline_rounded,
+                                                  size: 16,
+                                                  color: AppColors.primary,
+                                                ),
+                                                SizedBox(width: 8),
+                                                Expanded(
+                                                  child: Text(
+                                                    'Optional — enter phone number to find existing customer, or skip for walk-in.',
+                                                    style: TextStyle(
+                                                      fontSize: 11.5,
+                                                      color:
+                                                          AppColors
+                                                              .textSecondary,
+                                                      height: 1.3,
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          const SizedBox(height: 14),
+
+                                          // Phone Number Section
+                                          const Text(
+                                            'PHONE NUMBER',
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: AppColors.textSecondary,
+                                              letterSpacing: 0.5,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 8),
+
+                                          // Unified Glassmorphic Phone Input Row
+                                          Row(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              // Country Dial Code Selector Pill
+                                              InkWell(
+                                                onTap: () async {
+                                                  HapticHelper.triggerFeedback();
+                                                  _dismissKeyboard();
+                                                  final picked =
+                                                      await GlassmorphicCountryPicker.show(
+                                                        context,
+                                                        selectedCountry:
+                                                            _selectedCountry,
+                                                      );
+                                                  if (picked != null &&
+                                                      mounted) {
+                                                    setState(() {
+                                                      _selectedCountry = picked;
+                                                      _countryCode =
+                                                          '+${picked.dialCode}';
+                                                    });
+                                                    _onPhoneChanged(
+                                                      _phoneController.text,
+                                                    );
+                                                  }
+                                                },
+                                                borderRadius:
+                                                    BorderRadius.circular(12),
+                                                child: Container(
+                                                  height: 52,
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 10,
+                                                      ),
+                                                  decoration: BoxDecoration(
+                                                    color: Colors.white
+                                                        .withValues(
+                                                          alpha: 0.85,
+                                                        ),
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          12,
+                                                        ),
+                                                    border: Border.all(
+                                                      color: const Color(
+                                                        0xFFE2E8F0,
+                                                      ),
+                                                      width: 1,
+                                                    ),
+                                                  ),
+                                                  child: Row(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      Text(
+                                                        _selectedCountry.flag,
+                                                        style: const TextStyle(
+                                                          fontSize: 20,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(width: 6),
+                                                      Text(
+                                                        '+${_selectedCountry.dialCode}',
+                                                        style: const TextStyle(
+                                                          fontSize: 14,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                          color:
+                                                              AppColors
+                                                                  .textPrimary,
+                                                        ),
+                                                      ),
+                                                      const SizedBox(width: 2),
+                                                      const Icon(
+                                                        Icons
+                                                            .arrow_drop_down_rounded,
+                                                        size: 20,
+                                                        color:
+                                                            AppColors
+                                                                .textSecondary,
+                                                      ),
+                                                    ],
+                                                  ),
                                                 ),
                                               ),
-                                              const SizedBox(width: 2),
-                                              const Icon(
-                                                Icons.arrow_drop_down_rounded,
-                                                size: 20,
-                                                color: AppColors.textSecondary,
+                                              const SizedBox(width: 10),
+
+                                              // Phone Number Input
+                                              Expanded(
+                                                child: TextFormField(
+                                                  controller: _phoneController,
+                                                  focusNode: _phoneFocusNode,
+                                                  keyboardType:
+                                                      TextInputType.phone,
+                                                  inputFormatters: [
+                                                    FilteringTextInputFormatter
+                                                        .digitsOnly,
+                                                    LengthLimitingTextInputFormatter(
+                                                      _selectedCountry
+                                                                  .maxLength >
+                                                              0
+                                                          ? _selectedCountry
+                                                              .maxLength
+                                                          : 15,
+                                                    ),
+                                                  ],
+                                                  style: const TextStyle(
+                                                    color:
+                                                        AppColors.textPrimary,
+                                                    fontSize: 15,
+                                                    fontWeight: FontWeight.w600,
+                                                  ),
+                                                  decoration: InputDecoration(
+                                                    labelText: 'Phone Number',
+                                                    hintText:
+                                                        _selectedCountry
+                                                                    .maxLength >
+                                                                0
+                                                            ? 'Enter ${_selectedCountry.maxLength}-digit number'
+                                                            : 'Enter phone number',
+                                                    labelStyle: const TextStyle(
+                                                      color:
+                                                          AppColors
+                                                              .textSecondary,
+                                                    ),
+                                                    filled: true,
+                                                    fillColor: Colors.white
+                                                        .withValues(
+                                                          alpha: 0.85,
+                                                        ),
+                                                    contentPadding:
+                                                        const EdgeInsets.symmetric(
+                                                          horizontal: 14,
+                                                          vertical: 15,
+                                                        ),
+                                                    border: OutlineInputBorder(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                            12,
+                                                          ),
+                                                      borderSide:
+                                                          const BorderSide(
+                                                            color: Color(
+                                                              0xFFCBD5E1,
+                                                            ),
+                                                          ),
+                                                    ),
+                                                    enabledBorder:
+                                                        OutlineInputBorder(
+                                                          borderRadius:
+                                                              BorderRadius.circular(
+                                                                12,
+                                                              ),
+                                                          borderSide:
+                                                              const BorderSide(
+                                                                color: Color(
+                                                                  0xFFE2E8F0,
+                                                                ),
+                                                              ),
+                                                        ),
+                                                    focusedBorder:
+                                                        OutlineInputBorder(
+                                                          borderRadius:
+                                                              BorderRadius.circular(
+                                                                12,
+                                                              ),
+                                                          borderSide:
+                                                              const BorderSide(
+                                                                color:
+                                                                    AppColors
+                                                                        .primary,
+                                                                width: 1.5,
+                                                              ),
+                                                        ),
+                                                    suffixIcon:
+                                                        _looking
+                                                            ? const Padding(
+                                                              padding:
+                                                                  EdgeInsets.all(
+                                                                    12,
+                                                                  ),
+                                                              child: SizedBox(
+                                                                width: 18,
+                                                                height: 18,
+                                                                child: CircularProgressIndicator(
+                                                                  strokeWidth:
+                                                                      2,
+                                                                  valueColor:
+                                                                      AlwaysStoppedAnimation(
+                                                                        AppColors
+                                                                            .primary,
+                                                                      ),
+                                                                ),
+                                                              ),
+                                                            )
+                                                            : (_customerId !=
+                                                                    null
+                                                                ? Row(
+                                                                  mainAxisSize:
+                                                                      MainAxisSize
+                                                                          .min,
+                                                                  children: [
+                                                                    const Padding(
+                                                                      padding:
+                                                                          EdgeInsets.only(
+                                                                            left:
+                                                                                4,
+                                                                          ),
+                                                                      child: Icon(
+                                                                        Icons
+                                                                            .check_circle_rounded,
+                                                                        size:
+                                                                            18,
+                                                                        color:
+                                                                            AppColors.success,
+                                                                      ),
+                                                                    ),
+                                                                    IconButton(
+                                                                      icon: const Icon(
+                                                                        Icons
+                                                                            .close_rounded,
+                                                                        size:
+                                                                            18,
+                                                                      ),
+                                                                      color:
+                                                                          AppColors
+                                                                              .textSecondary,
+                                                                      tooltip:
+                                                                          'Clear phone number',
+                                                                      constraints: const BoxConstraints(
+                                                                        minWidth:
+                                                                            32,
+                                                                        minHeight:
+                                                                            32,
+                                                                      ),
+                                                                      padding:
+                                                                          EdgeInsets
+                                                                              .zero,
+                                                                      onPressed:
+                                                                          _clearPhoneNumber,
+                                                                    ),
+                                                                  ],
+                                                                )
+                                                                : (_phoneController
+                                                                        .text
+                                                                        .isNotEmpty
+                                                                    ? IconButton(
+                                                                      icon: const Icon(
+                                                                        Icons
+                                                                            .clear_rounded,
+                                                                        size:
+                                                                            18,
+                                                                      ),
+                                                                      color:
+                                                                          AppColors
+                                                                              .textSecondary,
+                                                                      tooltip:
+                                                                          'Clear phone number',
+                                                                      onPressed:
+                                                                          _clearPhoneNumber,
+                                                                    )
+                                                                    : null)),
+                                                  ),
+                                                  onChanged: (val) {
+                                                    _onPhoneChanged(val);
+                                                    setState(() {});
+                                                  },
+                                                ),
                                               ),
                                             ],
                                           ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 10),
 
-                                      // Phone Number Input
-                                      Expanded(
-                                        child: TextFormField(
-                                          controller: _phoneController,
-                                          focusNode: _phoneFocusNode,
-                                          keyboardType: TextInputType.phone,
-                                          inputFormatters: [
-                                            FilteringTextInputFormatter.digitsOnly,
-                                            LengthLimitingTextInputFormatter(
-                                              _selectedCountry.maxLength > 0
-                                                  ? _selectedCountry.maxLength
-                                                  : 15,
-                                            ),
-                                          ],
-                                          style: const TextStyle(
-                                            color: AppColors.textPrimary,
-                                            fontSize: 15,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                          decoration: InputDecoration(
-                                            labelText: 'Phone Number',
-                                            hintText: _selectedCountry.maxLength > 0
-                                                ? 'Enter ${_selectedCountry.maxLength}-digit number'
-                                                : 'Enter phone number',
-                                            labelStyle: const TextStyle(
-                                              color: AppColors.textSecondary,
-                                            ),
-                                            filled: true,
-                                            fillColor: Colors.white.withValues(alpha: 0.85),
-                                            contentPadding: const EdgeInsets.symmetric(
-                                              horizontal: 14,
-                                              vertical: 15,
-                                            ),
-                                            border: OutlineInputBorder(
-                                              borderRadius: BorderRadius.circular(12),
-                                              borderSide: const BorderSide(
-                                                color: Color(0xFFCBD5E1),
+                                          if (_customerId != null) ...[
+                                            const SizedBox(height: 6),
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 10,
+                                                    vertical: 5,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: AppColors.success
+                                                    .withValues(alpha: 0.10),
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                border: Border.all(
+                                                  color: AppColors.success
+                                                      .withValues(alpha: 0.30),
+                                                  width: 1,
+                                                ),
                                               ),
-                                            ),
-                                            enabledBorder: OutlineInputBorder(
-                                              borderRadius: BorderRadius.circular(12),
-                                              borderSide: const BorderSide(
-                                                color: Color(0xFFE2E8F0),
-                                              ),
-                                            ),
-                                            focusedBorder: OutlineInputBorder(
-                                              borderRadius: BorderRadius.circular(12),
-                                              borderSide: const BorderSide(
-                                                color: AppColors.primary,
-                                                width: 1.5,
-                                              ),
-                                            ),
-                                            suffixIcon: _looking
-                                                ? const Padding(
-                                                  padding: EdgeInsets.all(12),
-                                                  child: SizedBox(
-                                                    width: 18,
-                                                    height: 18,
-                                                    child: CircularProgressIndicator(
-                                                      strokeWidth: 2,
-                                                      valueColor:
-                                                          AlwaysStoppedAnimation(
-                                                            AppColors.primary,
-                                                          ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  const Icon(
+                                                    Icons.verified_rounded,
+                                                    size: 15,
+                                                    color: AppColors.success,
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Flexible(
+                                                    child: Text(
+                                                      'Existing Customer • ${_firstNameController.text} ${_lastNameController.text}'
+                                                          .trim(),
+                                                      style: const TextStyle(
+                                                        fontSize: 11.5,
+                                                        fontWeight:
+                                                            FontWeight.w700,
+                                                        color:
+                                                            AppColors.success,
+                                                      ),
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
                                                     ),
                                                   ),
-                                                )
-                                                : (_customerId != null
-                                                    ? const Padding(
-                                                      padding: EdgeInsets.all(10),
-                                                      child: Icon(
-                                                        Icons.check_circle_rounded,
-                                                        size: 20,
-                                                        color: AppColors.success,
-                                                      ),
-                                                    )
-                                                    : (_phoneController.text.isNotEmpty
-                                                        ? IconButton(
-                                                          icon: const Icon(
-                                                            Icons.clear_rounded,
-                                                            size: 18,
-                                                          ),
-                                                          color: AppColors.textSecondary,
-                                                          onPressed: () {
-                                                            _phoneController.clear();
-                                                            _onPhoneChanged('');
-                                                            setState(() {});
-                                                          },
-                                                        )
-                                                        : null)),
-                                          ),
-                                          onChanged: (val) {
-                                            _onPhoneChanged(val);
-                                            setState(() {});
-                                          },
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-
-                                  if (_customerId != null) ...[
-                                    const SizedBox(height: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 5,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.success.withValues(alpha: 0.10),
-                                        borderRadius: BorderRadius.circular(8),
-                                        border: Border.all(
-                                          color: AppColors.success.withValues(alpha: 0.30),
-                                          width: 1,
-                                        ),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          const Icon(
-                                            Icons.verified_rounded,
-                                            size: 15,
-                                            color: AppColors.success,
-                                          ),
-                                          const SizedBox(width: 6),
-                                          Text(
-                                            'Existing Customer • ${_firstNameController.text} ${_lastNameController.text}'.trim(),
-                                            style: const TextStyle(
-                                              fontSize: 11.5,
-                                              fontWeight: FontWeight.w700,
-                                              color: AppColors.success,
+                                                ],
+                                              ),
                                             ),
+                                          ],
+
+                                          const SizedBox(height: 16),
+
+                                          // Customer Name Section
+                                          const Text(
+                                            'CUSTOMER NAME',
+                                            style: TextStyle(
+                                              fontSize: 10.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: AppColors.textSecondary,
+                                              letterSpacing: 0.5,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 8),
+
+                                          CustomTextField(
+                                            controller: _firstNameController,
+                                            focusNode: _firstNameFocusNode,
+                                            label: 'First Name',
+                                            hintText: 'Enter first name',
+                                            textInputAction:
+                                                TextInputAction.next,
+                                            onFieldSubmitted: (_) {
+                                              _lastNameFocusNode.requestFocus();
+                                            },
+                                          ),
+                                          const SizedBox(height: 12),
+
+                                          CustomTextField(
+                                            controller: _lastNameController,
+                                            focusNode: _lastNameFocusNode,
+                                            label: 'Last Name',
+                                            hintText: 'Enter last name',
+                                            textInputAction:
+                                                TextInputAction.done,
+                                            onFieldSubmitted:
+                                                (_) => _continue(),
                                           ),
                                         ],
                                       ),
                                     ),
-                                  ],
-
-                                  const SizedBox(height: 16),
-
-                                  // Customer Name Section
-                                  const Text(
-                                    'CUSTOMER NAME',
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: AppColors.textSecondary,
-                                      letterSpacing: 0.5,
-                                    ),
                                   ),
-                                  const SizedBox(height: 8),
 
-                                  CustomTextField(
-                                    controller: _firstNameController,
-                                    focusNode: _firstNameFocusNode,
-                                    label: 'First Name',
-                                    hintText: 'Enter first name',
-                                    textInputAction: TextInputAction.next,
-                                    onFieldSubmitted: (_) {
-                                      _lastNameFocusNode.requestFocus();
-                                    },
-                                  ),
-                                  const SizedBox(height: 12),
-
-                                  CustomTextField(
-                                    controller: _lastNameController,
-                                    focusNode: _lastNameFocusNode,
-                                    label: 'Last Name',
-                                    hintText: 'Enter last name',
-                                    textInputAction: TextInputAction.done,
-                                    onFieldSubmitted: (_) => _continue(),
-                                  ),
+                                  // Glass Action Bar
+                                  _buildActionBar(context),
                                 ],
                               ),
                             ),
                           ),
-
-                          // Glass Action Bar
-                          _buildActionBar(context),
-                        ],
+                        ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -657,6 +865,7 @@ class _CustomerInfoStepState extends State<CustomerInfoStep> {
             icon: const Icon(Icons.close_rounded, size: 18),
             onPressed: () {
               HapticHelper.triggerFeedback();
+              _dismissKeyboard();
               Navigator.of(context).pop(null);
             },
             style: IconButton.styleFrom(
@@ -725,10 +934,7 @@ class _CustomerInfoStepState extends State<CustomerInfoStep> {
                 ),
                 child: const Text(
                   'Continue to Payment',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                  ),
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
                 ),
               ),
             ),
