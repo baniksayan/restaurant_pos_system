@@ -65,8 +65,8 @@ class UpiStorageService {
     final cleanBillId = billId.trim();
     final cleanOrder = orderNumber.trim();
     final noteText = cleanBillId.isNotEmpty
-        ? 'Bill ID $cleanBillId'
-        : (cleanOrder.isNotEmpty ? 'Bill ID $cleanOrder' : 'Restaurant Bill');
+        ? 'Bill No. $cleanBillId'
+        : (cleanOrder.isNotEmpty ? 'Bill No. $cleanOrder' : 'Restaurant Bill');
     final encodedNote = Uri.encodeComponent(noteText);
     return 'upi://pay?pa=${upiId.trim()}&pn=$encodedMerchant&am=${amount.toStringAsFixed(2)}&cu=INR&tn=$encodedNote';
   }

@@ -447,7 +447,7 @@ class _PaymentPageState extends State<PaymentPage>
                     ),
                     child: Text(
                       hasBillContext
-                          ? 'Bill ID: $displayBillId'
+                          ? 'Bill No.: $displayBillId'
                           : 'Order #${currentOrderNumber.isNotEmpty ? currentOrderNumber : (widget.orderId ?? '')}',
                       style: const TextStyle(
                         fontSize: 11.5,
@@ -686,7 +686,7 @@ class _PaymentPageState extends State<PaymentPage>
         }
 
         if (GuidHelper.isNullOrEmpty(billId)) {
-          throw Exception('No bill ID found. Please generate bill first.');
+          throw Exception('No Bill No. found. Please generate bill first.');
         }
       }
 
@@ -982,7 +982,7 @@ class _PaymentPageState extends State<PaymentPage>
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               Text(
-                                hasBillContext ? 'Bill ID' : 'Order',
+                                hasBillContext ? 'Bill No.' : 'Order',
                                 style: const TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w500,

@@ -276,14 +276,14 @@ class _OrdersStrings {
   final String channelTab = 'Channel';
 
   // Search
-  final String searchOrders = 'Search orders by ID, customer, phone, etc...';
+  final String searchOrders = 'Search orders by Order No., customer, phone, etc...';
 
   // Actions
   final String printOrder = 'Print Order';
   final String shareDetails = 'Share Details';
   final String printComingSoon = 'Print functionality coming soon';
   final String shareComingSoon = 'Share functionality coming soon';
-  final String billIdNotAvailable = 'Bill ID not available';
+  final String billIdNotAvailable = 'Bill No. not available';
   final String billRegeneratedSuccessfully = 'Bill regenerated successfully!';
   final String remainingTime = 'Remaining Time';
 }

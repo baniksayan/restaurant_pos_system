@@ -440,8 +440,9 @@ String extractPdfWords(List<int> bytes) {
         expect(find.textContaining('Customer will pay'), findsNothing);
         expect(find.textContaining('This bill has been generated'), findsNothing);
 
-        // 2. "Order ID" replaced with "Bill ID"
-        expect(find.text('Bill ID'), findsOneWidget);
+        // 2. Uses "Bill No." instead of "Bill ID" or "Order ID"
+        expect(find.text('Bill No.'), findsOneWidget);
+        expect(find.text('Bill ID'), findsNothing);
         expect(find.text('Order ID'), findsNothing);
         expect(find.text('BL/UR/26-27/00063'), findsOneWidget);
 
@@ -518,7 +519,8 @@ String extractPdfWords(List<int> bytes) {
         expect(find.text('₹200.00'), findsOneWidget);
         expect(find.text('Remaining Due'), findsOneWidget);
         expect(find.text('₹129.00'), findsOneWidget);
-        expect(find.text('Bill ID'), findsOneWidget);
+        expect(find.text('Bill No.'), findsOneWidget);
+        expect(find.text('Bill ID'), findsNothing);
         expect(find.text('BL/UR/26-27/00067'), findsOneWidget);
         expect(find.text('Bill Date'), findsOneWidget);
         expect(find.text('30 Nov 2026'), findsOneWidget);
@@ -581,7 +583,8 @@ String extractPdfWords(List<int> bytes) {
         expect(find.textContaining('The payment for this'), findsNothing);
 
         // 3. "Order ID" replaced with "Bill ID"
-        expect(find.text('Bill ID'), findsOneWidget);
+        expect(find.text('Bill No.'), findsOneWidget);
+        expect(find.text('Bill ID'), findsNothing);
         expect(find.text('Order ID'), findsNothing);
         expect(find.text('BL/UR/26-27/00063'), findsOneWidget);
 

@@ -728,7 +728,7 @@ class _CartViewState extends State<CartView> {
         Navigator.of(context).pop();
         AppSnackBar.showError(
           context,
-          'Error: No order ID found. Please create an order first.',
+          'Error: No Order No. found. Please create an order first.',
         );
         return;
       }
@@ -962,7 +962,7 @@ class _CartViewState extends State<CartView> {
                 'Server returned status code: ${kotResponse.statusCode}';
             if (kotResponse.statusCode == 500) {
               detailedMessage +=
-                  '\n\nThis suggests a backend database or logic issue. The order ID and items are valid, but the server cannot process the KOT creation.';
+                  '\n\nThis suggests a backend database or logic issue. The Order No. and items are valid, but the server cannot process the KOT creation.';
             }
           }
 
@@ -1020,7 +1020,7 @@ class _CartViewState extends State<CartView> {
                         'Debug Info:',
                         style: TextStyle(fontWeight: FontWeight.bold),
                       ),
-                      Text('Order ID: $backendOrderId'),
+                      Text('Order No.: $backendOrderId'),
                       Text('Items Count: ${newItems.length}'),
                       Text('User ID: ${HiveService.getUserId()}'),
                       Text('Outlet ID: ${HiveService.getOutletId()}'),

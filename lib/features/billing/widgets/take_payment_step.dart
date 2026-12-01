@@ -140,7 +140,7 @@ class _TakePaymentStepState extends State<TakePaymentStep> {
                   ),
                   child: Text(
                     _hasBill
-                        ? 'Bill ID: $_resolvedBillLabel'
+                        ? 'Bill No.: $_resolvedBillLabel'
                         : 'Order #${widget.orderNumber}',
                     style: const TextStyle(
                       fontSize: 11.5,

@@ -569,7 +569,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
 
     if (token.isEmpty || orderId.isEmpty) {
       setState(() {
-        _error = 'Missing token or order id';
+        _error = 'Missing token or Order No.';
         _loading = false;
       });
       return;

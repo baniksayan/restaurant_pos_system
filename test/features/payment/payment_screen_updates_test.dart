@@ -134,12 +134,12 @@ void main() {
         expect(find.text('Cash'), findsOneWidget);
         expect(find.text('UPI'), findsOneWidget);
 
-        // QR code description uses Bill ID and rounded UPI amount (165.00)
+        // QR code description uses Bill No. and rounded UPI amount (165.00)
         final qrWidget = tester.widget<QrImageView>(find.byType(QrImageView));
         final uriStr = (qrWidget.key! as ValueKey<String>).value;
         final uri = Uri.parse(uriStr);
         expect(uri.queryParameters['am'], '165.00');
-        expect(uri.queryParameters['tn'], 'Bill ID BL/UR/26-27/00063');
+        expect(uri.queryParameters['tn'], 'Bill No. BL/UR/26-27/00063');
         expect(uri.queryParameters['tn'], isNot(contains('Order')));
 
         // Switch to Cash -> 165.40 also rounds down to 165.00
@@ -300,7 +300,7 @@ void main() {
       },
     );
 
-    testWidgets('QRSection uses Bill ID in UPI description note', (tester) async {
+    testWidgets('QRSection uses Bill No. in UPI description note', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
           home: Scaffold(
@@ -322,14 +322,14 @@ void main() {
 
       final qrWidget = tester.widget<QrImageView>(find.byType(QrImageView));
       final uri = Uri.parse((qrWidget.key! as ValueKey<String>).value);
-      expect(uri.queryParameters['tn'], 'Bill ID BL/UR/26-27/00063');
+      expect(uri.queryParameters['tn'], 'Bill No. BL/UR/26-27/00063');
       expect(uri.queryParameters['am'], '165.40');
     });
   });
 
-  group('4. Bill ID displayed instead of Order ID on Payment & Bill Generated screens', () {
+  group('4. Bill No. displayed instead of Order No. on Payment & Bill Generated screens', () {
     testWidgets(
-      'PaymentPage displays Bill ID instead of Order ID when bill is opened',
+      'PaymentPage displays Bill No. instead of Order No. when bill is opened',
       (tester) async {
         final billingProvider = BillingProvider();
         final navProvider = NavigationProvider();
@@ -363,12 +363,13 @@ void main() {
             await Future<void>.delayed(const Duration(milliseconds: 50));
           });
           await tester.pump();
-          if (find.text('Bill ID: BL/UR/26-27/00063').evaluate().isNotEmpty) {
+          if (find.text('Bill No.: BL/UR/26-27/00063').evaluate().isNotEmpty) {
             break;
           }
         }
 
-        expect(find.text('Bill ID: BL/UR/26-27/00063'), findsOneWidget);
+        expect(find.text('Bill No.: BL/UR/26-27/00063'), findsOneWidget);
+        expect(find.textContaining('Bill ID'), findsNothing);
         expect(find.textContaining('Order #OD/UR/301126/0007'), findsNothing);
 
         tableProvider.stopPolling();

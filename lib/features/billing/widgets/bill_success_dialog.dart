@@ -470,11 +470,11 @@ class BillSuccessDialog extends StatelessWidget {
           ),
           child: Column(
             children: [
-              // Row 1: Bill ID (Full Width)
+              // Row 1: Bill No. (Full Width)
               _buildFullWidthGridCell(
                 context: context,
                 icon: Icons.receipt_long_outlined,
-                label: 'Bill ID',
+                label: 'Bill No.',
                 value: _resolveBillId(context),
               ),
               const Padding(
@@ -1061,7 +1061,7 @@ class BillSuccessDialog extends StatelessWidget {
               _buildFullWidthGridCell(
                 context: context,
                 icon: Icons.receipt_long_outlined,
-                label: 'Bill ID',
+                label: 'Bill No.',
                 value: _resolveBillId(context),
               ),
               const Padding(
@@ -1330,7 +1330,7 @@ class BillSuccessDialog extends StatelessWidget {
           margin: const EdgeInsets.symmetric(horizontal: 18),
           child: Column(
             children: [
-              // Row 1: Bill ID
+              // Row 1: Bill No.
               Row(
                 children: [
                   const Icon(
@@ -1340,7 +1340,7 @@ class BillSuccessDialog extends StatelessWidget {
                   ),
                   const SizedBox(width: 10),
                   const Text(
-                    'Bill ID',
+                    'Bill No.',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w500,
@@ -1366,7 +1366,7 @@ class BillSuccessDialog extends StatelessWidget {
                       final val = _resolveBillId(context);
                       Clipboard.setData(ClipboardData(text: val));
                       HapticHelper.triggerFeedback();
-                      AppSnackBar.showSuccess(context, 'Bill ID copied');
+                      AppSnackBar.showSuccess(context, 'Bill No. copied');
                     },
                     borderRadius: BorderRadius.circular(6),
                     child: const Padding(
