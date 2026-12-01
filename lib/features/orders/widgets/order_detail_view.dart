@@ -6,6 +6,7 @@ import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/core/constants/app_strings.dart';
 import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
 import 'package:restaurant_pos_system/core/utils/date_time_formatter.dart';
+import 'package:restaurant_pos_system/core/utils/guid_helper.dart';
 import 'package:restaurant_pos_system/core/utils/snackbar_helper.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:restaurant_pos_system/data/models/bill_details_response.dart';
@@ -23,8 +24,21 @@ import '../models/order_management_model.dart';
 
 class OrderDetailView extends StatefulWidget {
   final OrderItem order;
+  final bool enableInitialLoad;
+  final OrderDetailApiResponseModel? initialDetailModel;
+  final BillDetailsData? initialBillDetails;
+  final List<PendingBill>? initialBills;
+  final List<PaymentDetail>? initialPayments;
 
-  const OrderDetailView({super.key, required this.order});
+  const OrderDetailView({
+    super.key,
+    required this.order,
+    this.enableInitialLoad = true,
+    this.initialDetailModel,
+    this.initialBillDetails,
+    this.initialBills,
+    this.initialPayments,
+  });
 
   @override
   State<OrderDetailView> createState() => _OrderDetailViewState();
@@ -46,6 +60,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
   // Real bill data for accurate tax, discount, company header
   BillDetailsData? _billDetails;
   bool _loadingBillDetails = false;
+  List<PaymentDetail> _paymentDetails = [];
 
   // Associated bills (for split bills)
   List<PendingBill> _bills = [];
@@ -146,34 +161,65 @@ class _OrderDetailViewState extends State<OrderDetailView>
     return widget.order.orderNo;
   }
 
+  static bool _isFormattedBillNumber(String value) {
+    final v = value.trim();
+    return v.isNotEmpty && (v.contains('/') || RegExp(r'[a-zA-Z]').hasMatch(v));
+  }
+
   String? get _billNo {
-    // 1. Loaded bill details contains the complete formatted bill number
-    if (_billDetails != null &&
-        _billDetails!.billHeadDt.billNo.trim().isNotEmpty) {
-      return _billDetails!.billHeadDt.billNo.trim();
+    final candidates = <String>[];
+
+    // 1. Loaded bill details
+    final headNo = _billDetails?.billHeadDt.billNo.trim() ?? '';
+    if (headNo.isNotEmpty && headNo.toLowerCase() != 'null') {
+      candidates.add(headNo);
     }
     // 2. Associated bills from reprint API
-    if (_bills.isNotEmpty) {
-      final b = _bills.firstWhere(
-        (b) => b.billNo.trim().isNotEmpty,
-        orElse: () => _bills.first,
-      );
-      if (b.billNo.trim().isNotEmpty) return b.billNo.trim();
+    for (final b in _bills) {
+      final bNo = b.billNo.trim();
+      if (bNo.isNotEmpty && bNo.toLowerCase() != 'null') {
+        candidates.add(bNo);
+      }
     }
     // 3. Generated bill number string from API detail model
     if (_detailModel?.data != null && _detailModel!.data!.isNotEmpty) {
-      final gen = _detailModel!.data!.first.generatedBillNo?.trim();
-      if (gen != null && gen.isNotEmpty) return gen;
+      final gen = _detailModel!.data!.first.generatedBillNo?.trim() ?? '';
+      if (gen.isNotEmpty && gen.toLowerCase() != 'null') {
+        candidates.add(gen);
+      }
+    }
 
+    // Always prefer complete formatted bill numbers (e.g. BL/UR/26-27/00008)
+    // over bare sequence numbers (e.g. "8").
+    for (final c in candidates) {
+      if (_isFormattedBillNumber(c)) return c;
+    }
+
+    if (candidates.isNotEmpty) {
+      final raw = candidates.first;
+      final orderNum = _orderNo ?? widget.order.orderNo;
+      if (orderNum != null && orderNum.isNotEmpty && orderNum.contains('/')) {
+        final parts = orderNum.split('/');
+        if (parts.length >= 4) {
+          final outletCode = parts[1];
+          final dateCode = parts[2];
+          final seq = raw.padLeft(5, '0');
+          return 'BL/$outletCode/$dateCode/$seq';
+        }
+      }
+      return raw;
+    }
+
+    if (_detailModel?.data != null && _detailModel!.data!.isNotEmpty) {
       final raw = _detailModel!.data!.first.billNo;
-      if (raw != null) {
+      if (raw != null && raw > 0) {
         final orderNum = _orderNo ?? widget.order.orderNo;
         if (orderNum != null && orderNum.isNotEmpty && orderNum.contains('/')) {
           final parts = orderNum.split('/');
           if (parts.length >= 4) {
             final outletCode = parts[1];
             final dateCode = parts[2];
-            final seq = raw.toString().padLeft(4, '0');
+            final seq = raw.toString().padLeft(5, '0');
             return 'BL/$outletCode/$dateCode/$seq';
           }
         }
@@ -206,28 +252,37 @@ class _OrderDetailViewState extends State<OrderDetailView>
   }
 
   bool get _isActuallyPaid {
-    final effectiveId = (_orderNo != null && _orderNo!.isNotEmpty)
-        ? _orderNo!
-        : widget.order.orderId;
+    final effectiveId =
+        (_orderNo != null && _orderNo!.isNotEmpty)
+            ? _orderNo!
+            : widget.order.orderId;
     if (HiveService.isOrderSettled(effectiveId) ||
         HiveService.isOrderSettled(widget.order.orderId)) {
       return true;
     }
     if (_bills.isNotEmpty &&
-        _bills.every((b) =>
-            b.isPaid == 2 ||
-            b.paymentStatus.trim().toLowerCase() == 'paid')) {
+        _bills.every(
+          (b) =>
+              b.isPaid == 2 || b.paymentStatus.trim().toLowerCase() == 'paid',
+        )) {
       return true;
     }
-    if (_billDetails != null &&
-        _billDetails!.paymentDetail.isNotEmpty &&
-        _billDetails!.billHeadDt.effectivePayableAmount > 0) {
-      final totalPaid = _billDetails!.paymentDetail.fold<double>(
-        0.0,
-        (sum, p) => sum + p.paymentAmount,
-      );
-      if (totalPaid >= (_billDetails!.billHeadDt.effectivePayableAmount - 0.5)) {
-        return true;
+    final allPayments =
+        _paymentDetails.isNotEmpty
+            ? _paymentDetails
+            : (_billDetails?.paymentDetail ?? const <PaymentDetail>[]);
+    if (allPayments.isNotEmpty) {
+      final payable =
+          _billDetails?.billHeadDt.effectivePayableAmount ??
+          widget.order.totalAmount;
+      if (payable > 0) {
+        final totalPaid = allPayments.fold<double>(
+          0.0,
+          (sum, p) => sum + p.paymentAmount,
+        );
+        if (totalPaid >= (payable - 0.5)) {
+          return true;
+        }
       }
     }
     if (_detailModel?.data != null && _detailModel!.data!.isNotEmpty) {
@@ -249,13 +304,16 @@ class _OrderDetailViewState extends State<OrderDetailView>
   String _formatTableName(String? raw) {
     if (raw == null || raw.trim().isEmpty) return '';
     String cleaned = raw.trim();
-    // Collapse any repeated "Table Table"
+    cleaned = cleaned.replaceAll(
+      RegExp(r'Table Orders\s*-\s*', caseSensitive: false),
+      '',
+    );
     cleaned = cleaned.replaceAll(
       RegExp(r'\b(table\s*)+', caseSensitive: false),
       '',
     );
     cleaned = cleaned.trim();
-    if (cleaned.isEmpty) return 'Table';
+    if (cleaned.isEmpty) return 'Dine-In';
     return 'Table $cleaned';
   }
 
@@ -263,50 +321,74 @@ class _OrderDetailViewState extends State<OrderDetailView>
     if (widget.order.orderType == 'Table Orders' ||
         (widget.order.tableNumber != null &&
             widget.order.tableNumber!.trim().isNotEmpty)) {
-      if (widget.order.tableNumber != null &&
-          widget.order.tableNumber!.trim().isNotEmpty) {
-        return _formatTableName(widget.order.tableNumber);
-      }
+      final fromChannel = _formatTableName(_channelName);
+      if (fromChannel.isNotEmpty) return fromChannel;
+      final fromOrder = _formatTableName(widget.order.tableNumber);
+      if (fromOrder.isNotEmpty) return fromOrder;
       return 'Dine-In';
     }
     if (widget.order.orderType == 'Phone Orders') {
-      return 'Phone Order';
+      return 'Phone';
     }
     return 'Takeaway';
   }
 
   String get _resolvedChannelTableValue {
-    if (_channelName != null && _channelName!.trim().isNotEmpty) {
-      String c = _channelName!.trim();
-      c = c.replaceAll(RegExp(r'\b(Table\s*)+', caseSensitive: false), 'Table ');
-      c = c.replaceAll(RegExp(r'Table Orders\s*-\s*', caseSensitive: false), '');
-      return c;
+    if (widget.order.orderType == 'Table Orders' ||
+        (widget.order.tableNumber != null &&
+            widget.order.tableNumber!.trim().isNotEmpty)) {
+      return 'Dine-In';
     }
     return _formatChannelLabel();
   }
 
+  static const String _legacyHardcodedWaiterId =
+      'cceb307f-2f01-4e0e-8f28-e07ba8e941ac';
+
+  static bool _isValidName(String? name) {
+    if (name == null) return false;
+    final trimmed = name.trim().toLowerCase();
+    return trimmed.isNotEmpty &&
+        trimmed != 'null' &&
+        trimmed != 'n/a' &&
+        trimmed != 'staff';
+  }
+
   String? get _waiterName {
+    final detailWaiterId =
+        _detailModel?.data != null && _detailModel!.data!.isNotEmpty
+            ? (_detailModel!.data!.first.waiterId ?? '').trim()
+            : '';
+    final effectiveWaiterId =
+        detailWaiterId.isNotEmpty
+            ? detailWaiterId
+            : (widget.order.waiterId ?? '').trim();
+    final loggedInUserId = (HiveService.getUserId() ?? '').trim();
+    final loggedInUser = HiveService.getUserFullName()?.trim();
+
+    if (effectiveWaiterId.toLowerCase() == _legacyHardcodedWaiterId &&
+        loggedInUserId.isNotEmpty &&
+        loggedInUserId.toLowerCase() != _legacyHardcodedWaiterId &&
+        _isValidName(loggedInUser)) {
+      return loggedInUser;
+    }
+
     if (_detailModel?.data != null && _detailModel!.data!.isNotEmpty) {
       final name = _detailModel!.data!.first.waiterName?.trim();
-      if (name != null && name.isNotEmpty && name.toLowerCase() != 'null') {
-        return name;
-      }
+      if (_isValidName(name)) return name;
     }
-    if (widget.order.waiterName != null &&
-        widget.order.waiterName!.trim().isNotEmpty &&
-        widget.order.waiterName!.trim().toLowerCase() != 'null') {
+    if (_isValidName(widget.order.waiterName)) {
       return widget.order.waiterName!.trim();
     }
     if (_billDetails != null &&
         _billDetails!.billOrderDt.isNotEmpty &&
-        _billDetails!.billOrderDt.first.waiterName.trim().isNotEmpty &&
-        _billDetails!.billOrderDt.first.waiterName.trim().toLowerCase() != 'null') {
+        _isValidName(_billDetails!.billOrderDt.first.waiterName)) {
       return _billDetails!.billOrderDt.first.waiterName.trim();
     }
-    final loggedInUser = HiveService.getUserFullName();
-    if (loggedInUser != null &&
-        loggedInUser.isNotEmpty &&
-        loggedInUser.toLowerCase() != 'null') {
+    if (_isValidName(_billDetails?.billHeadDt.billCreatedBy)) {
+      return _billDetails!.billHeadDt.billCreatedBy.trim();
+    }
+    if (_isValidName(loggedInUser)) {
       return loggedInUser;
     }
     return null;
@@ -354,26 +436,46 @@ class _OrderDetailViewState extends State<OrderDetailView>
   List<String> get _paymentModesList {
     final Set<String> modes = {};
 
-    // 1. From loaded bill details
-    if (_billDetails != null && _billDetails!.paymentDetail.isNotEmpty) {
-      for (final p in _billDetails!.paymentDetail) {
-        final mode = _cleanPaymentModeName(p.paymentMode);
+    void addRawModes(String raw) {
+      for (final token in raw.split(RegExp(r'[,+/|&]'))) {
+        final mode = _cleanPaymentModeName(token);
         if (mode.isNotEmpty) modes.add(mode);
       }
     }
 
-    // 2. From detail model
-    if (_detailModel?.data != null && _detailModel!.data!.isNotEmpty) {
-      final raw = _detailModel!.data!.first.paymentModes;
-      if (raw != null && raw.isNotEmpty) {
-        for (final m in raw) {
-          final mode = _cleanPaymentModeName(m);
-          if (mode.isNotEmpty) modes.add(mode);
+    // 1. From Order/GetPaymentDtByBillId (contains full split payment rows)
+    for (final p in _paymentDetails) {
+      if (p.paymentAmount > 0.004 || _paymentDetails.length == 1) {
+        addRawModes(p.paymentMode);
+      }
+    }
+
+    // 2. From loaded bill details (GetBillDetailByBillId)
+    if (_billDetails != null && _billDetails!.paymentDetail.isNotEmpty) {
+      for (final p in _billDetails!.paymentDetail) {
+        if (p.paymentAmount > 0.004 ||
+            _billDetails!.paymentDetail.length == 1) {
+          addRawModes(p.paymentMode);
         }
       }
     }
 
-    return modes.toList();
+    // 3. From detail model
+    if (_detailModel?.data != null && _detailModel!.data!.isNotEmpty) {
+      final raw = _detailModel!.data!.first.paymentModes;
+      if (raw != null && raw.isNotEmpty) {
+        for (final m in raw) {
+          addRawModes(m);
+        }
+      }
+    }
+
+    // Sort deterministically: Cash, UPI, Card, then others
+    const priority = {'Cash': 0, 'UPI': 1, 'Card': 2};
+    final sorted =
+        modes.toList()
+          ..sort((a, b) => (priority[a] ?? 99).compareTo(priority[b] ?? 99));
+    return sorted;
   }
 
   static String _cleanPaymentModeName(String raw) {
@@ -428,7 +530,25 @@ class _OrderDetailViewState extends State<OrderDetailView>
     );
 
     // Initial load
-    _loadOrderDetail();
+    if (widget.initialDetailModel != null) {
+      _detailModel = widget.initialDetailModel;
+      _loading = false;
+    }
+    if (widget.initialBillDetails != null) {
+      _billDetails = widget.initialBillDetails;
+    }
+    if (widget.initialBills != null) {
+      _bills = List<PendingBill>.from(widget.initialBills!);
+    }
+    if (widget.initialPayments != null) {
+      _paymentDetails = List<PaymentDetail>.from(widget.initialPayments!);
+    }
+
+    if (widget.enableInitialLoad) {
+      _loadOrderDetail();
+    } else {
+      _loading = false;
+    }
   }
 
   @override
@@ -488,19 +608,29 @@ class _OrderDetailViewState extends State<OrderDetailView>
 
   Future<void> _loadBillDetailsIfNeeded() async {
     final billId = _billId;
-    if (billId == null ||
-        billId.isEmpty ||
-        _loadingBillDetails ||
-        _billDetails != null) {
+    if (billId == null || billId.isEmpty || _loadingBillDetails) {
       return;
     }
 
     setState(() => _loadingBillDetails = true);
     try {
-      final response = await ApiService.getBillDetailByBillId(billId: billId);
-      if (mounted && response?.isSuccess == true && response?.data != null) {
-        setState(() => _billDetails = response!.data);
-      }
+      final futures = await Future.wait([
+        _billDetails == null
+            ? ApiService.getBillDetailByBillId(billId: billId)
+            : Future.value(null),
+        ApiService.getPaymentsForBill(billId: billId),
+      ]);
+      if (!mounted) return;
+      final response = futures[0] as BillDetailsResponse?;
+      final payments = futures[1] as List<PaymentDetail>?;
+      setState(() {
+        if (response?.isSuccess == true && response?.data != null) {
+          _billDetails = response!.data;
+        }
+        if (payments != null && payments.isNotEmpty) {
+          _paymentDetails = payments;
+        }
+      });
     } catch (e) {
       debugPrint('[OrderDetailView] Error loading bill details: $e');
     } finally {
@@ -520,8 +650,13 @@ class _OrderDetailViewState extends State<OrderDetailView>
     setState(() => _loadingBills = true);
     try {
       final day = widget.order.orderTime;
-      final from = DateTime(day.year, day.month, day.day);
-      final to = DateTime(day.year, day.month, day.day, 23, 59, 59);
+      final from = DateTime(
+        day.year,
+        day.month,
+        day.day,
+      ).subtract(const Duration(days: 1));
+      final now = DateTime.now();
+      final to = DateTime(now.year, now.month, now.day, 23, 59, 59);
       final bills = await ApiService.getBillsForReprint(
         outletId: outletId,
         from: from,
@@ -534,10 +669,16 @@ class _OrderDetailViewState extends State<OrderDetailView>
                 (b) =>
                     (orderNo != null &&
                         orderNo.isNotEmpty &&
-                        b.orderNo == orderNo) ||
-                    b.orderNo == orderId ||
-                    (b.billId.isNotEmpty && b.billId == _billId) ||
-                    (b.billNo.isNotEmpty && b.billNo == _billNo),
+                        b.orderNo.trim().toLowerCase() ==
+                            orderNo.trim().toLowerCase()) ||
+                    b.orderNo.trim().toLowerCase() ==
+                        orderId.trim().toLowerCase() ||
+                    (_billId != null &&
+                        GuidHelper.areEqual(b.billId, _billId!)) ||
+                    (_billNo != null &&
+                        b.billNo.trim().isNotEmpty &&
+                        b.billNo.trim().toLowerCase() ==
+                            _billNo!.trim().toLowerCase()),
               )
               .toList()
             ..sort(
@@ -548,7 +689,8 @@ class _OrderDetailViewState extends State<OrderDetailView>
       setState(() => _bills = matched);
 
       // If _billDetails not loaded yet and we have matched bills, load bill details
-      if (_billDetails == null && matched.isNotEmpty) {
+      if ((_billDetails == null || _paymentDetails.isEmpty) &&
+          matched.isNotEmpty) {
         unawaited(_loadBillDetailsIfNeeded());
       }
     } catch (e) {
@@ -607,9 +749,10 @@ class _OrderDetailViewState extends State<OrderDetailView>
         fallback: bill.billDate ?? widget.order.orderTime,
       );
 
-      final effectiveSubtotal = billData.effectiveSubtotalAmount > 0.004
-          ? billData.effectiveSubtotalAmount
-          : bill.amount;
+      final effectiveSubtotal =
+          billData.effectiveSubtotalAmount > 0.004
+              ? billData.effectiveSubtotalAmount
+              : bill.amount;
       final serverPayable = billData.billHeadDt.effectivePayableAmount;
       final effectiveTotal =
           serverPayable > 0.004 ? serverPayable : bill.amount;
@@ -618,9 +761,14 @@ class _OrderDetailViewState extends State<OrderDetailView>
               ? (effectiveTotal - effectiveSubtotal)
               : (gstAmount > 0 ? gstAmount : 0.0);
 
-      final hiveCustomerName = HiveService.getCustomerName(bill.billId) ??
-          (bill.billNo.isNotEmpty ? HiveService.getCustomerName(bill.billNo) : null) ??
-          (bill.orderNo.isNotEmpty ? HiveService.getCustomerName(bill.orderNo) : null);
+      final hiveCustomerName =
+          HiveService.getCustomerName(bill.billId) ??
+          (bill.billNo.isNotEmpty
+              ? HiveService.getCustomerName(bill.billNo)
+              : null) ??
+          (bill.orderNo.isNotEmpty
+              ? HiveService.getCustomerName(bill.orderNo)
+              : null);
 
       String resolvedCustomerName =
           billData.billHeadDt.customerName.trim().isNotEmpty
@@ -639,14 +787,17 @@ class _OrderDetailViewState extends State<OrderDetailView>
         resolvedCustomerName = bill.customerName.trim();
       }
 
-      final taxBreakdown = billData.taxInf.isNotEmpty
-          ? billData.taxInf
-              .map((t) => {
-                    'name': t.componentName,
-                    'percentage': t.taxPercentage,
-                  })
-              .toList()
-          : null;
+      final taxBreakdown =
+          billData.taxInf.isNotEmpty
+              ? billData.taxInf
+                  .map(
+                    (t) => {
+                      'name': t.componentName,
+                      'percentage': t.taxPercentage,
+                    },
+                  )
+                  .toList()
+              : null;
 
       final billBytes = await PDFService.generateThermalBill(
         items: items,
@@ -783,11 +934,9 @@ class _OrderDetailViewState extends State<OrderDetailView>
                 ? Icons.phone_in_talk_rounded
                 : Icons.shopping_bag_rounded);
 
-    final String displayOrderNum =
-        _orderNo ?? widget.order.orderId;
-    final String cleanOrderNo = displayOrderNum.startsWith('#')
-        ? displayOrderNum
-        : '#$displayOrderNum';
+    final String displayOrderNum = _orderNo ?? widget.order.orderId;
+    final String cleanOrderNo =
+        displayOrderNum.startsWith('#') ? displayOrderNum : '#$displayOrderNum';
 
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 40, 16, 12),
@@ -797,11 +946,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
           bottom: BorderSide(color: AppColors.cardShadow, width: 0.5),
         ),
         boxShadow: [
-          BoxShadow(
-            color: Colors.black12,
-            blurRadius: 3,
-            offset: Offset(0, 1),
-          ),
+          BoxShadow(color: Colors.black12, blurRadius: 3, offset: Offset(0, 1)),
         ],
       ),
       child: SafeArea(
@@ -835,7 +980,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Text(
-                    'Order Details',
+                    'Details',
                     style: TextStyle(
                       fontSize: 17,
                       fontWeight: FontWeight.w700,
@@ -846,7 +991,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
                   ),
                   const SizedBox(height: 1),
                   Text(
-                    '$cleanOrderNo · $channelLabel',
+                    cleanOrderNo,
                     style: const TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w500,
@@ -1008,9 +1153,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
                 decoration: BoxDecoration(
                   color: statusColor.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: statusColor.withValues(alpha: 0.3),
-                  ),
+                  border: Border.all(color: statusColor.withValues(alpha: 0.3)),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1100,7 +1243,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
               Expanded(
                 child: _buildMetaBadge(
                   icon: Icons.table_bar_outlined,
-                  label: 'CHANNEL / TABLE',
+                  label: 'CHANNEL',
                   value: _resolvedChannelTableValue,
                 ),
               ),
@@ -1244,9 +1387,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
           // Key Value List
           _buildInfoRow(
             'Bill Number',
-            _isActuallyBilled
-                ? (_billNo ?? 'Generated')
-                : 'Not Generated Yet',
+            _isActuallyBilled ? (_billNo ?? 'Generated') : 'Not Generated Yet',
             isHighlighted: _isActuallyBilled,
           ),
           _buildPaymentModesRow(isPaid, isUnpaidBill),
@@ -1257,15 +1398,12 @@ class _OrderDetailViewState extends State<OrderDetailView>
   }
 
   Widget _buildPaymentModesRow(bool isPaid, bool isUnpaidBill) {
-    if (!isPaid) {
-      return _buildInfoRow(
-        'Payment Mode',
-        isUnpaidBill ? 'Pending' : 'N/A',
-      );
+    final modes = _paymentModesList;
+    if (!isPaid && modes.isEmpty) {
+      return _buildInfoRow('Payment Mode', isUnpaidBill ? 'Pending' : 'N/A');
     }
 
-    final modes = _paymentModesList;
-    if (modes.isEmpty) {
+    if (isPaid && modes.isEmpty) {
       return _buildInfoRow('Payment Mode', 'Cash');
     }
 
@@ -1283,44 +1421,65 @@ class _OrderDetailViewState extends State<OrderDetailView>
               fontWeight: FontWeight.w500,
             ),
           ),
-          Wrap(
-            spacing: 6,
-            runSpacing: 4,
-            children: modes.map((mode) {
-              final (IconData icon, Color color) = switch (mode.toLowerCase()) {
-                'cash' => (Icons.payments_rounded, const Color(0xFF10B981)),
-                'upi' => (Icons.qr_code_2_rounded, const Color(0xFF8B5CF6)),
-                'card' => (Icons.credit_card_rounded, const Color(0xFF3B82F6)),
-                _ => (Icons.account_balance_wallet_rounded, AppColors.primary),
-              };
-
-              return Container(
-                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(
-                    color: color.withValues(alpha: 0.25),
-                    width: 0.8,
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(icon, size: 12, color: color),
-                    const SizedBox(width: 4),
-                    Text(
-                      mode,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        fontWeight: FontWeight.w700,
-                        color: color,
+          const SizedBox(width: 8),
+          Flexible(
+            child: Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 6,
+              runSpacing: 4,
+              children:
+                  modes.map((mode) {
+                    final (IconData icon, Color color) = switch (mode
+                        .toLowerCase()) {
+                      'cash' => (
+                        Icons.payments_rounded,
+                        const Color(0xFF10B981),
                       ),
-                    ),
-                  ],
-                ),
-              );
-            }).toList(),
+                      'upi' => (
+                        Icons.qr_code_2_rounded,
+                        const Color(0xFF8B5CF6),
+                      ),
+                      'card' => (
+                        Icons.credit_card_rounded,
+                        const Color(0xFF3B82F6),
+                      ),
+                      _ => (
+                        Icons.account_balance_wallet_rounded,
+                        AppColors.primary,
+                      ),
+                    };
+
+                    return Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: color.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: color.withValues(alpha: 0.25),
+                          width: 0.8,
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(icon, size: 12, color: color),
+                          const SizedBox(width: 4),
+                          Text(
+                            mode,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: color,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }).toList(),
+            ),
           ),
         ],
       ),
@@ -1449,59 +1608,60 @@ class _OrderDetailViewState extends State<OrderDetailView>
           ),
           SizedBox(
             height: 32,
-            child: isPrinting
-                ? Container(
-                    height: 32,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    decoration: BoxDecoration(
-                      color: AppColors.primary.withValues(alpha: 0.08),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(
-                        color: AppColors.primary.withValues(alpha: 0.3),
-                      ),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        SizedBox(
-                          width: 13,
-                          height: 13,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: AppColors.primary,
-                          ),
-                        ),
-                        SizedBox(width: 6),
-                        Text(
-                          'Printing...',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.primary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                : OutlinedButton.icon(
-                    onPressed: () => _printBill(bill),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: AppColors.primary,
-                      side: const BorderSide(color: AppColors.primary),
+            child:
+                isPrinting
+                    ? Container(
+                      height: 32,
                       padding: const EdgeInsets.symmetric(horizontal: 10),
-                      shape: RoundedRectangleBorder(
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.08),
                         borderRadius: BorderRadius.circular(8),
+                        border: Border.all(
+                          color: AppColors.primary.withValues(alpha: 0.3),
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          SizedBox(
+                            width: 13,
+                            height: 13,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppColors.primary,
+                            ),
+                          ),
+                          SizedBox(width: 6),
+                          Text(
+                            'Printing...',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.primary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                    : OutlinedButton.icon(
+                      onPressed: () => _printBill(bill),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: AppColors.primary,
+                        side: const BorderSide(color: AppColors.primary),
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                      ),
+                      icon: const Icon(Icons.print_outlined, size: 14),
+                      label: const Text(
+                        'Print',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
                       ),
                     ),
-                    icon: const Icon(Icons.print_outlined, size: 14),
-                    label: const Text(
-                      'Print',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                  ),
           ),
         ],
       ),
@@ -1543,8 +1703,10 @@ class _OrderDetailViewState extends State<OrderDetailView>
               quantity: prev.quantity + qty,
               price: prev.price,
               total: prev.total + total,
-              instruction:
-                  BillItemMerger.mergeNotes(prev.instruction, d.instruction),
+              instruction: BillItemMerger.mergeNotes(
+                prev.instruction,
+                d.instruction,
+              ),
             );
           }
         }
@@ -1671,10 +1833,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
                 title: 'Order Items',
               ),
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 3,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
                   color: AppColors.primary.withValues(alpha: 0.08),
                   borderRadius: BorderRadius.circular(12),
@@ -1722,10 +1881,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
             children: [
               // Qty Badge
               Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 7,
-                  vertical: 3,
-                ),
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                 decoration: BoxDecoration(
                   color: AppColors.primary.withValues(alpha: 0.12),
                   borderRadius: BorderRadius.circular(6),
@@ -1884,8 +2040,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
           Text(
             label,
             style: TextStyle(
-              color:
-                  isFinal ? AppColors.textPrimary : AppColors.textSecondary,
+              color: isFinal ? AppColors.textPrimary : AppColors.textSecondary,
               fontSize: isFinal ? 15 : 13.5,
               fontWeight: isFinal ? FontWeight.w800 : FontWeight.w500,
             ),
@@ -1977,8 +2132,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
       buttonColor = AppColors.primary;
       onPressed = _navigateToCart;
     } else if (_isActuallyBilled && !_isActuallyPaid) {
-      buttonText =
-          'Proceed to Payment · ${_grandTotal.toCurrency()}';
+      buttonText = 'Proceed to Payment · ${_grandTotal.toCurrency()}';
       buttonIcon = Icons.payments_rounded;
       buttonColor = const Color(0xFF10B981);
       onPressed = _navigateToPaymentWithBillId;
@@ -2019,16 +2173,17 @@ class _OrderDetailViewState extends State<OrderDetailView>
                 borderRadius: BorderRadius.circular(12),
               ),
             ),
-            icon: _loadingPdf
-                ? const SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
-                    ),
-                  )
-                : Icon(buttonIcon, size: 18),
+            icon:
+                _loadingPdf
+                    ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                      ),
+                    )
+                    : Icon(buttonIcon, size: 18),
             label: Text(
               _loadingPdf ? 'Opening Bill...' : buttonText,
               style: const TextStyle(
@@ -2317,10 +2472,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(10),
               ),
-              padding: const EdgeInsets.symmetric(
-                horizontal: 20,
-                vertical: 10,
-              ),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
             ),
             icon: const Icon(Icons.refresh_rounded, size: 16),
             label: const Text(
@@ -2376,13 +2528,20 @@ class _OrderDetailViewState extends State<OrderDetailView>
               fontWeight: FontWeight.w500,
             ),
           ),
-          Text(
-            value,
-            style: TextStyle(
-              color:
-                  isHighlighted ? AppColors.primary : AppColors.textPrimary,
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
+          const SizedBox(width: 8),
+          Flexible(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Text(
+                value,
+                style: TextStyle(
+                  color:
+                      isHighlighted ? AppColors.primary : AppColors.textPrimary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
             ),
           ),
         ],
@@ -2484,8 +2643,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
               (context) => CartView(
                 tableId: widget.order.tableNumber,
                 tableName: _formatTableName(widget.order.tableNumber),
-                selectedLocation:
-                    HiveService.getSelectedLocationName() ?? '',
+                selectedLocation: HiveService.getSelectedLocationName() ?? '',
               ),
         ),
       );
@@ -2639,8 +2797,10 @@ class _OrderDetailViewState extends State<OrderDetailView>
         return;
       }
 
-      final effectiveOrderNo = _orderNo ?? widget.order.orderNo ?? widget.order.orderId.toString();
-      final hiveCustomerName = (_billNo != null ? HiveService.getCustomerName(_billNo!) : null) ??
+      final effectiveOrderNo =
+          _orderNo ?? widget.order.orderNo ?? widget.order.orderId.toString();
+      final hiveCustomerName =
+          (_billNo != null ? HiveService.getCustomerName(_billNo!) : null) ??
           HiveService.getCustomerName(effectiveOrderNo);
 
       String resolvedCustomerName = billData.billHeadDt.customerName.trim();
@@ -2653,14 +2813,17 @@ class _OrderDetailViewState extends State<OrderDetailView>
         }
       }
 
-      final taxBreakdown = billData.taxInf.isNotEmpty
-          ? billData.taxInf
-              .map((t) => {
-                    'name': t.componentName,
-                    'percentage': t.taxPercentage,
-                  })
-              .toList()
-          : null;
+      final taxBreakdown =
+          billData.taxInf.isNotEmpty
+              ? billData.taxInf
+                  .map(
+                    (t) => {
+                      'name': t.componentName,
+                      'percentage': t.taxPercentage,
+                    },
+                  )
+                  .toList()
+              : null;
 
       final billBytes = await PDFService.generateThermalBill(
         items: widget.order.items,
@@ -2696,8 +2859,13 @@ class _OrderDetailViewState extends State<OrderDetailView>
         builder:
             (context) => BillPDFViewerDialog(
               pdfBytes: billBytes,
-              orderNumber: _billNo ?? _orderNo ?? widget.order.orderNo ?? widget.order.orderId.toString(),
-              fileName: 'Bill_${_billNo ?? _orderNo ?? widget.order.orderNo ?? widget.order.orderId}.pdf',
+              orderNumber:
+                  _billNo ??
+                  _orderNo ??
+                  widget.order.orderNo ??
+                  widget.order.orderId.toString(),
+              fileName:
+                  'Bill_${_billNo ?? _orderNo ?? widget.order.orderNo ?? widget.order.orderId}.pdf',
             ),
       );
     } catch (e) {

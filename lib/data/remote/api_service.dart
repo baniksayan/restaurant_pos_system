@@ -9,7 +9,10 @@ import 'package:restaurant_pos_system/data/models/create_order_head_request_mode
 import 'package:restaurant_pos_system/data/models/create_order_head_api_res_model.dart';
 import 'package:restaurant_pos_system/data/models/create_kot_with_order_details_api_res_model.dart';
 import 'package:restaurant_pos_system/data/models/bill_generation_models.dart';
-import 'package:restaurant_pos_system/data/models/bill_details_response.dart';
+import 'package:restaurant_pos_system/data/models/bill_details_response.dart'
+    as bill_details;
+import 'package:restaurant_pos_system/data/models/bill_details_response.dart'
+    show BillDetailsResponse;
 import 'package:restaurant_pos_system/data/models/order_channel_list_api_response_model.dart';
 import 'package:restaurant_pos_system/data/models/order_detail_api_response_model.dart';
 import 'package:restaurant_pos_system/data/models/pending_bill.dart';
@@ -1426,7 +1429,11 @@ class ApiService {
   /// a partially-paid bill — billing allows a bill to be created with zero
   /// payment and settled later, so the bill total on its own is not what is
   /// still owed.
-  static Future<double?> getPaidAmountForBill({required String billId}) async {
+  /// Fetch all recorded payment rows (mode, amount, change) for a bill
+  /// from `Order/GetPaymentDtByBillId`.
+  static Future<List<bill_details.PaymentDetail>?> getPaymentsForBill({
+    required String billId,
+  }) async {
     try {
       final response = await apiRequestHttpRawBody(
         ApiConstants.getPaymentDetailsByBillId,
@@ -1439,29 +1446,35 @@ class ApiService {
       final payments = response['data'];
       if (payments is! List) return null;
 
-      double paid = 0.0;
-      for (final row in payments) {
-        if (row is Map) {
-          final amount = row['paymentAmount'];
-          if (amount is num) {
-            paid += amount.toDouble();
-          } else if (amount is String) {
-            paid += double.tryParse(amount) ?? 0.0;
-          }
-        }
-      }
-
-      if (kDebugMode) {
-        debugPrint('getPaidAmountForBill($billId) -> $paid');
-      }
-      return paid;
+      return payments
+          .whereType<Map>()
+          .map(
+            (row) => bill_details.PaymentDetail.fromJson(
+              Map<String, dynamic>.from(row),
+            ),
+          )
+          .toList();
     } catch (e, stackTrace) {
       if (kDebugMode) {
-        debugPrint('Error in getPaidAmountForBill: $e');
+        debugPrint('Error in getPaymentsForBill: $e');
         debugPrint('StackTrace: $stackTrace');
       }
       return null;
     }
+  }
+
+  static Future<double?> getPaidAmountForBill({required String billId}) async {
+    final rows = await getPaymentsForBill(billId: billId);
+    if (rows == null) return null;
+
+    double paid = 0.0;
+    for (final r in rows) {
+      paid += r.paymentAmount;
+    }
+    if (kDebugMode) {
+      debugPrint('getPaidAmountForBill($billId) -> $paid');
+    }
+    return paid;
   }
 
   /// Every order for an outlet in a date range (Order/getOrderHeadList).

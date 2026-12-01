@@ -277,6 +277,29 @@ class BillHeadDetails {
     return 0.0;
   }
 
+  static String _resolveCompleteBillNo(Map<String, dynamic> json) {
+    final candidates = [
+      json['generatedBillNo'],
+      json['generatedBillNumber'],
+      json['formattedBillNo'],
+      json['billNumber'],
+      json['billNo'],
+    ]
+        .map((v) => v == null ? '' : v.toString().trim())
+        .where((s) => s.isNotEmpty && s.toLowerCase() != 'null')
+        .toList();
+
+    if (candidates.isEmpty) return '';
+    // Prefer a complete formatted bill number (e.g. "BL/UR/26-27/00008")
+    // over a bare numeric sequence like "8".
+    for (final c in candidates) {
+      if (c.contains('/') || RegExp(r'[a-zA-Z]').hasMatch(c)) {
+        return c;
+      }
+    }
+    return candidates.first;
+  }
+
   factory BillHeadDetails.fromJson(Map<String, dynamic> json) {
     final afterDisc = _firstPositiveDouble(json, ['amountAfterDisc', 'subTotal', 'subtotal']);
     final exclTax = _firstPositiveDouble(json, ['billAmountExclTax', 'exclTaxAmount']);
@@ -285,7 +308,7 @@ class BillHeadDetails {
       ['billAmountInclTax', 'grandTotal', 'netAmount', 'billAmount', 'totalAmount'],
     );
     return BillHeadDetails(
-      billNo: (json['billNo'] ?? json['generatedBillNo'] ?? '').toString(),
+      billNo: _resolveCompleteBillNo(json),
       billDate: (json['billDateTime'] ?? json['billDate'] ?? json['createdOn'] ?? '').toString(),
       billCreatedBy: (json['billCreatedBy'] ?? '').toString(),
       discountPerc: _safeToDouble(json['discountPerc']),
@@ -448,8 +471,29 @@ class PaymentDetail {
   });
 
   factory PaymentDetail.fromJson(Map<String, dynamic> json) {
+    String rawMode =
+        (json['paymentMode'] ??
+                json['modeName'] ??
+                json['paymentMethod'] ??
+                json['paymentModeName'] ??
+                json['payMode'] ??
+                json['mode'] ??
+                '')
+            .toString()
+            .trim();
+    if (rawMode.isEmpty || rawMode.toLowerCase() == 'null') {
+      final modeId = json['paymentModeId'] ?? json['modeId'];
+      if (modeId != null) {
+        rawMode = switch (modeId.toString().trim()) {
+          '1' => 'Cash',
+          '2' => 'Card',
+          '3' => 'UPI',
+          _ => '',
+        };
+      }
+    }
     return PaymentDetail(
-      paymentMode: (json['paymentMode'] ?? json['modeName'] ?? json['mode'] ?? '').toString(),
+      paymentMode: rawMode,
       paymentAmount: _safeToDouble(json['paymentAmount'] ?? json['amount'] ?? json['amt']),
       returnAmt: _safeToDouble(json['returnAmt'] ?? json['change'] ?? json['returnAmount']),
     );
