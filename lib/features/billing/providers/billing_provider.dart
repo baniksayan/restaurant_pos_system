@@ -593,6 +593,7 @@ class BillingProvider extends ChangeNotifier {
       String? realCompanyAddress;
       String? realCompanyPhone;
       String? realCompanyGstNo;
+      String? realCompanyFssaiNo;
       double pdfSubtotal = subtotal;
       double pdfGstAmount = gstAmount;
       double pdfTotal = total;
@@ -622,6 +623,7 @@ class BillingProvider extends ChangeNotifier {
             realCompanyAddress = billData.companyDt.companyAddress;
             realCompanyPhone = billData.companyDt.contactNo;
             realCompanyGstNo = billData.companyDt.gstNo;
+            realCompanyFssaiNo = billData.companyDt.fssaiNo;
 
             final serverSubtotal = billData.effectiveSubtotalAmount;
             if (serverSubtotal > 0.004) {
@@ -734,6 +736,7 @@ class BillingProvider extends ChangeNotifier {
         companyAddress: realCompanyAddress,
         companyPhone: realCompanyPhone,
         companyGstNo: realCompanyGstNo,
+        companyFssaiNo: realCompanyFssaiNo,
         gstLabel: pdfGstLabel,
         taxBreakdown: pdfTaxBreakdown,
         billNo: realBillNo,

@@ -209,6 +209,83 @@ String extractPdfWords(List<int> bytes) {
     );
 
     test(
+      'PDF hides unavailable/placeholder GSTIN, FSSAI, Phone, and Address fields and shows them when provided by API',
+      () async {
+        final items = [
+          CartItem(
+            id: 'item-1',
+            name: 'Chicken Curry',
+            price: 299.0,
+            quantity: 1,
+            tableId: 't7',
+            tableName: 'Table 7',
+          ),
+        ];
+
+        // 1. Missing / placeholder values from API -> hidden completely
+        final missingBytes = await PDFService.generateThermalBill(
+          items: items,
+          tableId: 't7',
+          tableName: 'Table 7',
+          orderNumber: 'OD/UR/011226/0013',
+          orderTime: DateTime(2026, 12, 1, 18, 22),
+          subtotal: 299.0,
+          gstAmount: 30.0,
+          total: 329.0,
+          companyName: 'Urban Spice Restaurant',
+          companyAddress: '125 Park Street, Kolkata, West Bengal - 700016',
+          companyPhone: '',
+          companyGstNo: 'Not available',
+          companyFssaiNo: null,
+          billNo: 'BL/UR/26-27/00079',
+          compress: false,
+        );
+
+        final missingWords = extractPdfWords(missingBytes);
+        expect(missingWords, contains('Urban Spice Restaurant'));
+        expect(missingWords, contains('125 Park Street, Kolkata, West Bengal - 700016'));
+        expect(missingWords, isNot(contains('Ph:')));
+        expect(missingWords, isNot(contains('98765 43210')));
+        expect(missingWords, isNot(contains('GSTIN')));
+        expect(missingWords, isNot(contains('FSSAI')));
+        expect(missingWords, isNot(contains('Not available')));
+        expect(missingWords, isNot(contains('Not Available')));
+
+        // 2. Real API values parsed by CompanyDetails -> displayed cleanly
+        final company = CompanyDetails.fromJson({
+          'companyName': 'Urban Spice Restaurant',
+          'companyAddress': '125 Park Street, Kolkata, West Bengal - 700016',
+          'contactNo': '+91 90000 11111',
+          'gstNo': '19ABCDE1234F1Z5',
+          'fssaiNo': '12822019000123',
+        });
+
+        final presentBytes = await PDFService.generateThermalBill(
+          items: items,
+          tableId: 't7',
+          tableName: 'Table 7',
+          orderNumber: 'OD/UR/011226/0013',
+          orderTime: DateTime(2026, 12, 1, 18, 22),
+          subtotal: 299.0,
+          gstAmount: 30.0,
+          total: 329.0,
+          companyName: company.companyName,
+          companyAddress: company.companyAddress,
+          companyPhone: company.contactNo,
+          companyGstNo: company.gstNo,
+          companyFssaiNo: company.fssaiNo,
+          billNo: 'BL/UR/26-27/00079',
+          compress: false,
+        );
+
+        final presentWords = extractPdfWords(presentBytes);
+        expect(presentWords, contains('Ph: +91 90000 11111'));
+        expect(presentWords, contains('GSTIN: 19ABCDE1234F1Z5'));
+        expect(presentWords, contains('FSSAI No: 12822019000123'));
+      },
+    );
+
+    test(
       'BillHeadDetails.resolveEffectiveBillDate recovers real clock time from Hive when backend returns date-only billDate',
       () async {
         final realCreatedAt = DateTime(2026, 11, 30, 11, 18, 42);

@@ -686,6 +686,7 @@ class _ReprintViewState extends State<ReprintView> {
         companyAddress: billData.companyDt.companyAddress,
         companyPhone: billData.companyDt.contactNo,
         companyGstNo: billData.companyDt.gstNo,
+        companyFssaiNo: billData.companyDt.fssaiNo,
         gstLabel: gstLabel,
         taxBreakdown: taxBreakdown,
         billNo: billData.billHeadDt.billNo,

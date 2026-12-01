@@ -147,6 +147,7 @@ class CompanyDetails {
   final String? companyPinNo;
   final String? gstNo;
   final String? contactNo;
+  final String? fssaiNo;
 
   CompanyDetails({
     required this.companyName,
@@ -154,6 +155,7 @@ class CompanyDetails {
     this.companyPinNo,
     this.gstNo,
     this.contactNo,
+    this.fssaiNo,
   });
 
   factory CompanyDetails.fromJson(Map<String, dynamic> json) {
@@ -161,8 +163,13 @@ class CompanyDetails {
       companyName: json['companyName'] ?? '',
       companyAddress: json['companyAddress'] ?? '',
       companyPinNo: json['companyPinNo'],
-      gstNo: json['gstNo'],
+      gstNo: json['gstNo'] ?? json['gSTNo'],
       contactNo: json['contactNo'],
+      fssaiNo:
+          json['fssaiNo'] ??
+          json['fSSAINo'] ??
+          json['fssaiNumber'] ??
+          json['fssai'],
     );
   }
 
@@ -173,6 +180,7 @@ class CompanyDetails {
       'companyPinNo': companyPinNo,
       'gstNo': gstNo,
       'contactNo': contactNo,
+      'fssaiNo': fssaiNo,
     };
   }
 }

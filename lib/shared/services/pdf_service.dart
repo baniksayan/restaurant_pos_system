@@ -180,14 +180,23 @@ class PDFService {
     return pdf.save();
   }
 
+  static String? _resolveOptionalField(String? raw) {
+    if (raw == null) return null;
+    final sanitized = removeEmojis(raw.trim());
+    if (sanitized.isEmpty) return null;
+    final lower = sanitized.toLowerCase();
+    if (lower == 'not available' ||
+        lower == 'n/a' ||
+        lower == 'na' ||
+        lower == 'null' ||
+        lower == 'none' ||
+        lower == '-') {
+      return null;
+    }
+    return sanitized;
+  }
+
   // Generate Customer Bill with GST and Special Notes
-  //
-  // [companyName]/[companyAddress]/[companyPhone]/[companyGstNo] should be
-  // the real tenant details from Order/getBillDetailByBillId's `companyDt`
-  // — every caller that has a billId should fetch that first and pass the
-  // real values through. They're optional (falling back to the constants
-  // above) only so a bill can still print if that fetch fails; a live
-  // invoice should never be missing them.
   static Future<Uint8List> generateCustomerBill({
     required List<dynamic> items,
     required String tableId,
@@ -202,24 +211,14 @@ class PDFService {
     String? companyAddress,
     String? companyPhone,
     String? companyGstNo,
+    String? companyFssaiNo,
     String gstLabel = 'GST',
   }) async {
-    final resolvedName =
-        (companyName != null && companyName.trim().isNotEmpty)
-            ? companyName.trim()
-            : restaurantName;
-    final resolvedAddress =
-        (companyAddress != null && companyAddress.trim().isNotEmpty)
-            ? companyAddress.trim()
-            : restaurantAddress;
-    final resolvedPhone =
-        (companyPhone != null && companyPhone.trim().isNotEmpty)
-            ? companyPhone.trim()
-            : restaurantPhone;
-    final resolvedGstNo =
-        (companyGstNo != null && companyGstNo.trim().isNotEmpty)
-            ? companyGstNo.trim()
-            : gstNumber;
+    final resolvedName = _resolveOptionalField(companyName);
+    final resolvedAddress = _resolveOptionalField(companyAddress);
+    final resolvedPhone = _resolveOptionalField(companyPhone);
+    final resolvedGstNo = _resolveOptionalField(companyGstNo);
+    final resolvedFssaiNo = _resolveOptionalField(companyFssaiNo);
 
     final mergedItems = BillItemMerger.mergeDynamicCartItems(items);
     final pdf = pw.Document();
@@ -232,40 +231,57 @@ class PDFService {
             crossAxisAlignment: pw.CrossAxisAlignment.start,
             children: [
               // Header with Restaurant Details
-              pw.Container(
-                width: double.infinity,
-                padding: const pw.EdgeInsets.all(20),
-                decoration: pw.BoxDecoration(
-                  color: PdfColors.blue50,
-                  borderRadius: pw.BorderRadius.circular(10),
+              if (resolvedName != null ||
+                  resolvedAddress != null ||
+                  resolvedPhone != null ||
+                  resolvedGstNo != null ||
+                  resolvedFssaiNo != null) ...[
+                pw.Container(
+                  width: double.infinity,
+                  padding: const pw.EdgeInsets.all(20),
+                  decoration: pw.BoxDecoration(
+                    color: PdfColors.blue50,
+                    borderRadius: pw.BorderRadius.circular(10),
+                  ),
+                  child: pw.Column(
+                    children: [
+                      if (resolvedName != null)
+                        pw.Text(
+                          resolvedName,
+                          style: const pw.TextStyle(
+                            fontSize: 28,
+                            fontWeight: pw.FontWeight.bold,
+                            color: PdfColors.blue800,
+                          ),
+                        ),
+                      if (resolvedAddress != null) ...[
+                        if (resolvedName != null) pw.SizedBox(height: 10),
+                        pw.Text(
+                          resolvedAddress,
+                          style: const pw.TextStyle(fontSize: 14),
+                          textAlign: pw.TextAlign.center,
+                        ),
+                      ],
+                      if (resolvedPhone != null) ...[
+                        pw.SizedBox(height: 5),
+                        pw.Text("Phone: $resolvedPhone"),
+                      ],
+                      if (resolvedGstNo != null) ...[
+                        pw.SizedBox(height: 5),
+                        pw.Text(
+                          "GST No: $resolvedGstNo",
+                          style: const pw.TextStyle(fontWeight: pw.FontWeight.bold),
+                        ),
+                      ],
+                      if (resolvedFssaiNo != null) ...[
+                        pw.SizedBox(height: 5),
+                        pw.Text("FSSAI No: $resolvedFssaiNo"),
+                      ],
+                    ],
+                  ),
                 ),
-                child: pw.Column(
-                  children: [
-                    pw.Text(
-                      resolvedName,
-                      style: const pw.TextStyle(
-                        fontSize: 28,
-                        fontWeight: pw.FontWeight.bold,
-                        color: PdfColors.blue800,
-                      ),
-                    ),
-                    pw.SizedBox(height: 10),
-                    pw.Text(
-                      resolvedAddress,
-                      style: const pw.TextStyle(fontSize: 14),
-                      textAlign: pw.TextAlign.center,
-                    ),
-                    pw.SizedBox(height: 5),
-                    pw.Text("Phone: $resolvedPhone"),
-                    pw.SizedBox(height: 5),
-                    pw.Text(
-                      "GST No: $resolvedGstNo",
-                      style: const pw.TextStyle(fontWeight: pw.FontWeight.bold),
-                    ),
-                  ],
-                ),
-              ),
-              pw.SizedBox(height: 20),
+                pw.SizedBox(height: 20),
+              ],
 
               // Invoice Title
               pw.Center(
@@ -661,31 +677,21 @@ class PDFService {
     List<PaymentDetail>? payments,
     @visibleForTesting bool compress = true,
   }) async {
-    final resolvedName = removeEmojis(
-      (companyName != null && companyName.trim().isNotEmpty)
-          ? companyName.trim()
-          : restaurantName,
-    );
-    final resolvedAddress = removeEmojis(
-      (companyAddress != null && companyAddress.trim().isNotEmpty)
-          ? companyAddress.trim()
-          : restaurantAddress,
-    );
-    final resolvedPhone = removeEmojis(
-      (companyPhone != null && companyPhone.trim().isNotEmpty)
-          ? companyPhone.trim()
-          : restaurantPhone,
-    );
-    final resolvedGstNo = removeEmojis(
-      (companyGstNo != null && companyGstNo.trim().isNotEmpty)
-          ? companyGstNo.trim()
-          : gstNumber,
-    );
-    final resolvedFssaiNo = removeEmojis(
-      (companyFssaiNo != null && companyFssaiNo.trim().isNotEmpty)
-          ? companyFssaiNo.trim()
-          : 'Not Available',
-    );
+    final resolvedName = _resolveOptionalField(companyName);
+    final resolvedAddress = _resolveOptionalField(companyAddress);
+    final resolvedPhone = _resolveOptionalField(companyPhone);
+    final resolvedGstNo = _resolveOptionalField(companyGstNo);
+    final resolvedFssaiNo = _resolveOptionalField(companyFssaiNo);
+    final contactParts = <String>[
+      if (resolvedPhone != null) 'Ph: $resolvedPhone',
+      if (resolvedGstNo != null) 'GSTIN: $resolvedGstNo',
+    ];
+    final resolvedBillNo =
+        _resolveOptionalField(billNo) ?? _resolveOptionalField(orderNumber);
+    final resolvedTable =
+        _resolveOptionalField(tableName) ?? _resolveOptionalField(tableId);
+    final resolvedCustomerName = _resolveOptionalField(customerName);
+    final resolvedCustomerPhone = _resolveOptionalField(customerPhone);
 
     final dateStr = _formatDate(orderTime);
     final timeStr = _formatTime(orderTime);
@@ -749,41 +755,54 @@ class PDFService {
           return pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.stretch,
             children: [
-              pw.Center(
-                child: pw.Text(
-                  resolvedName,
-                  textAlign: pw.TextAlign.center,
-                  style: const pw.TextStyle(
-                    fontSize: 13,
-                    fontWeight: pw.FontWeight.bold,
+              if (resolvedName != null) ...[
+                pw.Center(
+                  child: pw.Text(
+                    resolvedName,
+                    textAlign: pw.TextAlign.center,
+                    style: const pw.TextStyle(
+                      fontSize: 13,
+                      fontWeight: pw.FontWeight.bold,
+                    ),
                   ),
                 ),
-              ),
-              pw.SizedBox(height: 3),
-              pw.Center(
-                child: pw.Text(
-                  resolvedAddress,
-                  textAlign: pw.TextAlign.center,
-                  style: const pw.TextStyle(fontSize: 8),
+                pw.SizedBox(height: 3),
+              ],
+              if (resolvedAddress != null) ...[
+                pw.Center(
+                  child: pw.Text(
+                    resolvedAddress,
+                    textAlign: pw.TextAlign.center,
+                    style: const pw.TextStyle(fontSize: 8),
+                  ),
                 ),
-              ),
-              pw.SizedBox(height: 3),
-              pw.Center(
-                child: pw.Text(
-                  'Ph: $resolvedPhone   GSTIN: $resolvedGstNo',
-                  textAlign: pw.TextAlign.center,
-                  style: const pw.TextStyle(fontSize: 7.5),
+                pw.SizedBox(height: 3),
+              ],
+              if (contactParts.isNotEmpty) ...[
+                pw.Center(
+                  child: pw.Text(
+                    contactParts.join('   '),
+                    textAlign: pw.TextAlign.center,
+                    style: const pw.TextStyle(fontSize: 7.5),
+                  ),
                 ),
-              ),
-              pw.SizedBox(height: 2),
-              pw.Center(
-                child: pw.Text(
-                  'FSSAI No: $resolvedFssaiNo',
-                  textAlign: pw.TextAlign.center,
-                  style: const pw.TextStyle(fontSize: 7.5),
+                pw.SizedBox(height: 2),
+              ],
+              if (resolvedFssaiNo != null) ...[
+                pw.Center(
+                  child: pw.Text(
+                    'FSSAI No: $resolvedFssaiNo',
+                    textAlign: pw.TextAlign.center,
+                    style: const pw.TextStyle(fontSize: 7.5),
+                  ),
                 ),
-              ),
-              pw.SizedBox(height: 8),
+                pw.SizedBox(height: 2),
+              ],
+              if (resolvedName != null ||
+                  resolvedAddress != null ||
+                  contactParts.isNotEmpty ||
+                  resolvedFssaiNo != null)
+                pw.SizedBox(height: 6),
               _kotDashedLine(),
               pw.SizedBox(height: 5),
               pw.Center(
@@ -799,16 +818,18 @@ class PDFService {
               _kotDashedLine(),
               pw.SizedBox(height: 8),
 
-              _thermalRow('Bill No', billNo?.isNotEmpty == true ? billNo! : orderNumber),
+              if (resolvedBillNo != null)
+                _thermalRow('Bill No', resolvedBillNo),
               _thermalRow(
                 hasClockTime ? 'Date & Time' : 'Date',
                 hasClockTime ? '$dateStr  $timeStr' : dateStr,
               ),
-              _thermalRow('Table', tableName.isNotEmpty ? tableName : tableId),
-              if (customerName != null && customerName.trim().isNotEmpty)
-                _thermalRow('Customer', removeEmojis(customerName.trim())),
-              if (customerPhone != null && customerPhone.trim().isNotEmpty)
-                _thermalRow('Phone', removeEmojis(customerPhone.trim())),
+              if (resolvedTable != null)
+                _thermalRow('Table', resolvedTable),
+              if (resolvedCustomerName != null)
+                _thermalRow('Customer', resolvedCustomerName),
+              if (resolvedCustomerPhone != null)
+                _thermalRow('Phone', resolvedCustomerPhone),
 
               pw.SizedBox(height: 8),
               _kotDashedLine(),
