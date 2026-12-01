@@ -515,7 +515,7 @@ void main() {
       await tester.pump();
 
       expect(find.text('Table 1'), findsNWidgets(2)); // Header badge + Card title
-      expect(find.text('Reserved'), findsOneWidget);
+      expect(find.text('Occupied'), findsOneWidget);
       expect(find.text('Awaiting Order'), findsOneWidget);
       expect(find.text('4 Guests'), findsOneWidget);
       expect(find.text('Reserved at'), findsOneWidget);
@@ -774,7 +774,7 @@ void main() {
 
       // Table name on badge and card
       expect(find.text('Table 6'), findsNWidgets(2));
-      expect(find.text('Reserved'), findsOneWidget);
+      expect(find.text('Occupied'), findsOneWidget);
       expect(find.text('Awaiting Order'), findsOneWidget);
       expect(find.text('4 Guests'), findsOneWidget);
       expect(find.text('Reserved at'), findsOneWidget);

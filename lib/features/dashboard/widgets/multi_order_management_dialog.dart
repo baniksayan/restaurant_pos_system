@@ -1317,7 +1317,7 @@ class _MultiOrderManagementDialogState
                   runSpacing: 4,
                   children: [
                     _buildBadge(
-                      label: 'Reserved',
+                      label: 'Occupied',
                       icon: Icons.calendar_today_outlined,
                       bg: const Color(0xFFEFF6FF),
                       border: const Color(0xFFBFDBFE),
@@ -1555,7 +1555,7 @@ class _MultiOrderManagementDialogState
                   children: [
                     if (isAwaitingOrder)
                       _buildBadge(
-                        label: 'Reserved',
+                        label: 'Occupied',
                         icon: Icons.calendar_today_outlined,
                         bg: const Color(0xFFEFF6FF),
                         border: const Color(0xFFBFDBFE),
