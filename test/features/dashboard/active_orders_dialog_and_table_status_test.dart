@@ -263,7 +263,7 @@ void main() {
       expect(find.byIcon(Icons.tune_rounded), findsNothing); // Filter button removed
       expect(find.byIcon(Icons.refresh_rounded), findsNothing);
       expect(find.text('Add New Order'), findsOneWidget);
-      expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget); // Delete icon on card
+      expect(find.byIcon(Icons.delete_outline_rounded), findsNothing); // Delete icon temporarily commented out
     });
 
     test('Shared table clearing: vacating one order leaves remaining orders; vacating all sets table to available', () async {
@@ -464,7 +464,7 @@ void main() {
       expect(find.text('In Progress'), findsOneWidget);
       expect(find.text('1 Guest'), findsOneWidget);
       expect(find.text('Open Cart'), findsOneWidget);
-      expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
       // Ensure no View KOT, View Bill, or generic Pending payment badge
       expect(find.text('View KOT'), findsNothing);
       expect(find.text('View Bill'), findsNothing);
@@ -576,7 +576,7 @@ void main() {
       expect(find.text('Paid'), findsOneWidget);
       expect(find.text('Due'), findsOneWidget);
       expect(find.text('Collect Payment'), findsOneWidget);
-      expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
       expect(find.text('View Bill'), findsNothing);
       expect(find.text('Delete Order'), findsNothing);
     });
@@ -652,7 +652,7 @@ void main() {
       expect(find.text('Pay ₹700.00 more to complete this bill'), findsOneWidget);
       // Dynamic primary action button
       expect(find.text('Collect ₹700.00'), findsOneWidget);
-      expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
       // Verify secondary buttons do not exist
       expect(find.text('View Bill'), findsNothing);
       expect(find.text('Delete Order'), findsNothing);
@@ -779,24 +779,11 @@ void main() {
       expect(find.text('4 Guests'), findsOneWidget);
       expect(find.text('Reserved at'), findsOneWidget);
       expect(find.text('Open Menu'), findsOneWidget);
-      // Delete icon button is present
-      expect(find.byIcon(Icons.delete_outline_rounded), findsOneWidget);
+      // Delete icon button is temporarily commented out
+      expect(find.byIcon(Icons.delete_outline_rounded), findsNothing);
       // No KOT or Open Cart or 0.00
       expect(find.text('Open Cart'), findsNothing);
       expect(find.text('₹0.00'), findsNothing);
-
-      // Tap delete icon to trigger confirmation dialog
-      await tester.tap(find.byIcon(Icons.delete_outline_rounded));
-      await tester.pumpAndSettle();
-
-      // Verify confirmation dialog appeared
-      expect(find.text('Delete Order'), findsOneWidget);
-      expect(
-        find.text('Are you sure you want to delete order "OD/UR/181126/0006" from Table 6?'),
-        findsOneWidget,
-      );
-      expect(find.text('Cancel'), findsOneWidget);
-      expect(find.text('Delete'), findsOneWidget);
     });
 
     test('markOrderDeleted dynamically removes order from in-memory table and marks table available when empty', () async {

@@ -1126,17 +1126,17 @@ class _MultiOrderManagementDialogState
                       borderRadius: BorderRadius.circular(6),
                     ),
                     const SizedBox(height: 8),
-                    // Action row: delete icon + collect payment button bones
+                    // Action row: collect payment button bone (delete icon temporarily commented out)
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
-                        ShimmerBone.rectangular(
-                          width: 32,
-                          height: 30,
-                          color: boneColor,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        const SizedBox(width: 8),
+                        // ShimmerBone.rectangular(
+                        //   width: 32,
+                        //   height: 30,
+                        //   color: boneColor,
+                        //   borderRadius: BorderRadius.circular(8),
+                        // ),
+                        // const SizedBox(width: 8),
                         ShimmerBone.rectangular(
                           width: 118,
                           height: 30,
@@ -1147,7 +1147,7 @@ class _MultiOrderManagementDialogState
                     ),
                   ] else ...[
                     const SizedBox(height: 10),
-                    // KOT Action row: Amount on left, Delete + Open Cart on right
+                    // KOT Action row: Amount on left, Open Cart on right (delete icon temporarily commented out)
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       crossAxisAlignment: CrossAxisAlignment.center,
@@ -1161,13 +1161,13 @@ class _MultiOrderManagementDialogState
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            ShimmerBone.rectangular(
-                              width: 32,
-                              height: 30,
-                              color: boneColor,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            const SizedBox(width: 8),
+                            // ShimmerBone.rectangular(
+                            //   width: 32,
+                            //   height: 30,
+                            //   color: boneColor,
+                            //   borderRadius: BorderRadius.circular(8),
+                            // ),
+                            // const SizedBox(width: 8),
                             ShimmerBone.rectangular(
                               width: 95,
                               height: 30,
@@ -1685,14 +1685,14 @@ class _MultiOrderManagementDialogState
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          _buildDeleteIconButton(
-                            context,
-                            table,
-                            order,
-                            dynamicInfo,
-                            isDark,
-                          ),
-                          const SizedBox(width: 8),
+                          // _buildDeleteIconButton(
+                          //   context,
+                          //   table,
+                          //   order,
+                          //   dynamicInfo,
+                          //   isDark,
+                          // ),
+                          // const SizedBox(width: 8),
                           _buildPrimaryButton(
                             icon: Icons.menu_book_rounded,
                             label: 'Open Menu',
@@ -1743,14 +1743,14 @@ class _MultiOrderManagementDialogState
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          _buildDeleteIconButton(
-                            context,
-                            table,
-                            order,
-                            dynamicInfo,
-                            isDark,
-                          ),
-                          const SizedBox(width: 8),
+                          // _buildDeleteIconButton(
+                          //   context,
+                          //   table,
+                          //   order,
+                          //   dynamicInfo,
+                          //   isDark,
+                          // ),
+                          // const SizedBox(width: 8),
                           _buildPrimaryButton(
                             icon: Icons.shopping_cart_outlined,
                             label: 'Open Cart',
@@ -1784,14 +1784,14 @@ class _MultiOrderManagementDialogState
                           ),
                         )
                       else if (isPartiallyPaid) ...[
-                        _buildDeleteIconButton(
-                          context,
-                          table,
-                          order,
-                          dynamicInfo,
-                          isDark,
-                        ),
-                        const SizedBox(width: 8),
+                        // _buildDeleteIconButton(
+                        //   context,
+                        //   table,
+                        //   order,
+                        //   dynamicInfo,
+                        //   isDark,
+                        // ),
+                        // const SizedBox(width: 8),
                         _buildPrimaryButton(
                           icon: Icons.credit_card_rounded,
                           label: 'Collect ${CurrencyConstants.symbol}${CurrencyConstants.formatWithoutSymbol(balanceAmount)}',
@@ -1804,14 +1804,14 @@ class _MultiOrderManagementDialogState
                           ),
                         ),
                       ] else ...[
-                        _buildDeleteIconButton(
-                          context,
-                          table,
-                          order,
-                          dynamicInfo,
-                          isDark,
-                        ),
-                        const SizedBox(width: 8),
+                        // _buildDeleteIconButton(
+                        //   context,
+                        //   table,
+                        //   order,
+                        //   dynamicInfo,
+                        //   isDark,
+                        // ),
+                        // const SizedBox(width: 8),
                         _buildPrimaryButton(
                           icon: Icons.credit_card_rounded,
                           label: 'Collect Payment',
@@ -1868,66 +1868,67 @@ class _MultiOrderManagementDialogState
     );
   }
 
-  Widget _buildDeleteIconButton(
-    BuildContext context,
-    RestaurantTable table,
-    ActiveOrder order,
-    OrderDynamicInfo? dynamicInfo,
-    bool isDark,
-  ) {
-    final bool isDeleting = _deletingOrderIds.any(
-      (id) => GuidHelper.areEqual(id, order.orderId),
-    );
-
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: isDeleting
-            ? null
-            : () => _removeOrder(
-                  context,
-                  table,
-                  order,
-                  dynamicInfo,
-                ),
-        borderRadius: BorderRadius.circular(8),
-        child: Container(
-          height: 34,
-          width: 34,
-          decoration: BoxDecoration(
-            color: isDark
-                ? const Color(0xFF7F1D1D).withValues(alpha: 0.3)
-                : const Color(0xFFFEF2F2),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: isDark
-                  ? const Color(0xFFEF4444).withValues(alpha: 0.4)
-                  : const Color(0xFFFECACA),
-              width: 1,
-            ),
-          ),
-          child: isDeleting
-              ? const Center(
-                  child: SizedBox(
-                    width: 14,
-                    height: 14,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        Color(0xFFDC2626),
-                      ),
-                    ),
-                  ),
-                )
-              : const Icon(
-                  Icons.delete_outline_rounded,
-                  size: 17,
-                  color: Color(0xFFDC2626),
-                ),
-        ),
-      ),
-    );
-  }
+  // Temporarily commented out while the delete icon button is hidden on order cards.
+  // Widget _buildDeleteIconButton(
+  //   BuildContext context,
+  //   RestaurantTable table,
+  //   ActiveOrder order,
+  //   OrderDynamicInfo? dynamicInfo,
+  //   bool isDark,
+  // ) {
+  //   final bool isDeleting = _deletingOrderIds.any(
+  //     (id) => GuidHelper.areEqual(id, order.orderId),
+  //   );
+  //
+  //   return Material(
+  //     color: Colors.transparent,
+  //     child: InkWell(
+  //       onTap: isDeleting
+  //           ? null
+  //           : () => _removeOrder(
+  //                 context,
+  //                 table,
+  //                 order,
+  //                 dynamicInfo,
+  //               ),
+  //       borderRadius: BorderRadius.circular(8),
+  //       child: Container(
+  //         height: 34,
+  //         width: 34,
+  //         decoration: BoxDecoration(
+  //           color: isDark
+  //               ? const Color(0xFF7F1D1D).withValues(alpha: 0.3)
+  //               : const Color(0xFFFEF2F2),
+  //           borderRadius: BorderRadius.circular(8),
+  //           border: Border.all(
+  //             color: isDark
+  //                 ? const Color(0xFFEF4444).withValues(alpha: 0.4)
+  //                 : const Color(0xFFFECACA),
+  //             width: 1,
+  //           ),
+  //         ),
+  //         child: isDeleting
+  //             ? const Center(
+  //                 child: SizedBox(
+  //                   width: 14,
+  //                   height: 14,
+  //                   child: CircularProgressIndicator(
+  //                     strokeWidth: 2,
+  //                     valueColor: AlwaysStoppedAnimation<Color>(
+  //                       Color(0xFFDC2626),
+  //                     ),
+  //                   ),
+  //                 ),
+  //               )
+  //             : const Icon(
+  //                 Icons.delete_outline_rounded,
+  //                 size: 17,
+  //                 color: Color(0xFFDC2626),
+  //               ),
+  //       ),
+  //     ),
+  //   );
+  // }
 
   Widget _buildPrimaryButton({
     required IconData icon,
