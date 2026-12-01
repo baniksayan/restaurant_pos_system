@@ -97,16 +97,16 @@ void main() {
     });
 
     testWidgets(
-      'AddTenderSheet preserves paise in UPI mode and applies <50 down / >=50 up in Cash mode',
+      'AddTenderSheet applies <50 down / >=50 up round-off logic in both UPI and Cash modes',
       (tester) async {
-        TenderLine? resultDown;
+        TenderLine? resultUpiDown;
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
               body: Builder(
                 builder: (ctx) => ElevatedButton(
                   onPressed: () async {
-                    resultDown = await AddTenderSheet.show(
+                    resultUpiDown = await AddTenderSheet.show(
                       ctx,
                       165.40,
                       orderNumber: 'OD/UR/301126/0007',
@@ -124,9 +124,9 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
-        // Starts in UPI mode -> exact paise preserved
-        expect(find.text('₹165.40'), findsOneWidget);
-        expect(find.widgetWithText(TextField, '165.40'), findsOneWidget);
+        // Starts in UPI mode -> 165.40 rounds down to 165.00
+        expect(find.text('₹165.00'), findsOneWidget);
+        expect(find.widgetWithText(TextField, '165.00'), findsOneWidget);
 
         // Card option completely removed
         expect(find.text('Card'), findsNothing);
@@ -134,15 +134,15 @@ void main() {
         expect(find.text('Cash'), findsOneWidget);
         expect(find.text('UPI'), findsOneWidget);
 
-        // QR code description uses Bill ID and exact UPI amount
+        // QR code description uses Bill ID and rounded UPI amount (165.00)
         final qrWidget = tester.widget<QrImageView>(find.byType(QrImageView));
         final uriStr = (qrWidget.key! as ValueKey<String>).value;
         final uri = Uri.parse(uriStr);
-        expect(uri.queryParameters['am'], '165.40');
+        expect(uri.queryParameters['am'], '165.00');
         expect(uri.queryParameters['tn'], 'Bill ID BL/UR/26-27/00063');
         expect(uri.queryParameters['tn'], isNot(contains('Order')));
 
-        // Switch to Cash -> 165.40 rounds down to 165.00
+        // Switch to Cash -> 165.40 also rounds down to 165.00
         await tester.tap(find.text('Cash'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
@@ -150,34 +150,31 @@ void main() {
         expect(find.text('₹165.00'), findsOneWidget);
         expect(find.widgetWithText(TextField, '165.00'), findsOneWidget);
 
-        // Switch back to UPI -> restores exact 165.40
+        // Switch back to UPI and submit rounded UPI payment
         await tester.tap(find.text('UPI'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));
-        expect(find.text('₹165.40'), findsOneWidget);
-        expect(find.widgetWithText(TextField, '165.40'), findsOneWidget);
+        expect(find.text('₹165.00'), findsOneWidget);
+        expect(find.widgetWithText(TextField, '165.00'), findsOneWidget);
 
-        // Switch to Cash and submit
-        await tester.tap(find.text('Cash'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 100));
         final addBtn = find.widgetWithText(ElevatedButton, 'Add Payment');
         await tester.ensureVisible(addBtn);
         await tester.tap(addBtn);
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
-        expect(resultDown, isNotNull);
-        expect(resultDown!.isCash, isTrue);
-        expect(resultDown!.amount, 165.0);
-        expect(resultDown!.roundOffAmount, closeTo(0.40, 0.001));
-        expect(resultDown!.settledBillAmount, closeTo(165.40, 0.001));
-        expect(resultDown!.returnAmount, 0.0);
+        expect(resultUpiDown, isNotNull);
+        expect(resultUpiDown!.isCash, isFalse);
+        expect(resultUpiDown!.method, 'upi');
+        expect(resultUpiDown!.amount, 165.0);
+        expect(resultUpiDown!.roundOffAmount, closeTo(0.40, 0.001));
+        expect(resultUpiDown!.settledBillAmount, closeTo(165.40, 0.001));
+        expect(resultUpiDown!.returnAmount, 0.0);
       },
     );
 
     testWidgets(
-      'AddTenderSheet rounds >= 50 paise up in Cash mode and computes rounded change',
+      'AddTenderSheet rounds >= 50 paise up in UPI and Cash modes and computes rounded change for Cash',
       (tester) async {
         TenderLine? resultUp;
         await tester.pumpWidget(
@@ -203,10 +200,14 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
-        // UPI keeps 165.50 exact
-        expect(find.text('₹165.50'), findsOneWidget);
+        // UPI rounds >=50p up to 166.00 (banner, input, and QR URI)
+        expect(find.text('₹166.00'), findsOneWidget);
+        expect(find.widgetWithText(TextField, '166.00'), findsOneWidget);
+        final qrWidget = tester.widget<QrImageView>(find.byType(QrImageView));
+        final uri = Uri.parse((qrWidget.key! as ValueKey<String>).value);
+        expect(uri.queryParameters['am'], '166.00');
 
-        // Cash rounds >=50p up to 166.00
+        // Cash also rounds >=50p up to 166.00
         await tester.tap(find.text('Cash'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 100));

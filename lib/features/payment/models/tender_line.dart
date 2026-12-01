@@ -22,8 +22,8 @@ class TenderLine {
   /// Only cash produces change, so only a cash line can carry a return.
   final double cashTendered;
 
-  /// Round-off delta applied when settling a bill with paise in cash
-  /// (`billRemaining - roundedCashPayable`). Zero for UPI and partial cash lines.
+  /// Round-off delta applied when settling a bill with paise in cash or UPI
+  /// (`billRemaining - roundedPayable`). Zero for partial tender lines.
   final double roundOffAmount;
 
   /// Timestamp when this tender was created or recorded.

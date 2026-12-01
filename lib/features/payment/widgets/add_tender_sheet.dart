@@ -53,11 +53,10 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
   String _upiId = UpiStorageService.defaultUpiId;
   String _merchantName = UpiStorageService.defaultMerchantName;
 
-  double get _cashRoundedRemaining =>
+  double get _roundedRemaining =>
       CurrencyConstants.roundCashAmount(widget.remaining);
 
-  double get _effectiveRemaining =>
-      _method == 'cash' ? _cashRoundedRemaining : widget.remaining;
+  double get _effectiveRemaining => _roundedRemaining;
 
   @override
   void initState() {
@@ -90,8 +89,7 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
 
   double get _amount => double.tryParse(_amountController.text.trim()) ?? 0;
 
-  double get _effectiveInputAmount =>
-      _method == 'cash' ? CurrencyConstants.roundCashAmount(_amount) : _amount;
+  double get _effectiveInputAmount => CurrencyConstants.roundCashAmount(_amount);
 
   int get _modeId => switch (_method) {
         'cash' => 1,
@@ -100,32 +98,30 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
       };
 
   double get _appliedAmount {
-    if (_method != 'cash') return _amount;
-    final cashIn = _effectiveInputAmount;
-    return cashIn > _cashRoundedRemaining ? _cashRoundedRemaining : cashIn;
+    final roundedIn = _effectiveInputAmount;
+    return roundedIn > _roundedRemaining ? _roundedRemaining : roundedIn;
   }
 
   double get _roundOffAmount {
-    if (_method != 'cash') return 0.0;
-    if (_cashRoundedRemaining > 0 &&
-        _effectiveInputAmount >= _cashRoundedRemaining) {
-      return widget.remaining - _cashRoundedRemaining;
+    if (_roundedRemaining > 0 && _effectiveInputAmount >= _roundedRemaining) {
+      return widget.remaining - _roundedRemaining;
     }
     return 0.0;
   }
 
   double get _change {
     if (_method != 'cash') return 0.0;
-    final diff = _effectiveInputAmount - _cashRoundedRemaining;
+    final diff = _effectiveInputAmount - _roundedRemaining;
     return diff > 0 ? CurrencyConstants.roundCashAmount(diff) : 0.0;
   }
 
   String _generateUpiUri() {
-    // Never generate UPI QR code for an amount higher than remaining due!
-    // UPI mode preserves exact paise (no cash round-off).
-    final effectiveAmount = (_amount > 0 && _amount <= widget.remaining + 0.004)
-        ? _amount
-        : widget.remaining;
+    // Apply the same round-off logic to UPI QR amount, capped at rounded due.
+    final roundedIn = _effectiveInputAmount;
+    final maxAllowed = _roundedRemaining;
+    final effectiveAmount = (roundedIn > 0 && roundedIn <= maxAllowed + 0.004)
+        ? roundedIn
+        : maxAllowed;
     return UpiStorageService.buildUpiPaymentUri(
       upiId: _upiId,
       merchantName: _merchantName,
@@ -137,11 +133,12 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
 
   void _onAmountChanged(String val) {
     _userEditedAmount = true;
-    final amt = double.tryParse(val.trim()) ?? 0;
+    final rawAmt = double.tryParse(val.trim()) ?? 0;
+    final roundedAmt = CurrencyConstants.roundCashAmount(rawAmt);
     setState(() {
-      if (_method != 'cash' && amt > widget.remaining + 0.004) {
+      if (_method != 'cash' && roundedAmt > _roundedRemaining + 0.004) {
         _error =
-            'Cannot exceed ${widget.remaining.toCurrency()} on ${_method.toUpperCase()}';
+            'Cannot exceed ${_roundedRemaining.toCurrency()} on ${_method.toUpperCase()}';
       } else {
         _error = null;
       }
@@ -154,10 +151,10 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
       setState(() => _error = 'Enter a valid amount');
       return;
     }
-    if (_method != 'cash' && amount > widget.remaining + 0.004) {
+    if (_method != 'cash' && amount > _roundedRemaining + 0.004) {
       setState(
         () => _error =
-            'Cannot exceed ${widget.remaining.toCurrency()} on ${_method.toUpperCase()}',
+            'Cannot exceed ${_roundedRemaining.toCurrency()} on ${_method.toUpperCase()}',
       );
       return;
     }
@@ -532,7 +529,7 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
                 child: ElevatedButton.icon(
                   onPressed: (_effectiveInputAmount > 0 &&
                           (_method == 'cash' ||
-                              _amount <= widget.remaining + 0.004))
+                              _effectiveInputAmount <= _roundedRemaining + 0.004))
                       ? _submit
                       : null,
                   icon: const Icon(Icons.check_rounded, size: 18),
@@ -575,7 +572,7 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
             final currentAmt = _amount;
             final matchesAutoValue = !_userEditedAmount ||
                 (currentAmt - widget.remaining).abs() <= 0.004 ||
-                (currentAmt - _cashRoundedRemaining).abs() <= 0.004;
+                (currentAmt - _roundedRemaining).abs() <= 0.004;
             _method = value;
             if (matchesAutoValue) {
               _userEditedAmount = false;
@@ -583,9 +580,10 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
                   ? _effectiveRemaining.toStringAsFixed(2)
                   : '';
             }
-            if (value != 'cash' && _amount > widget.remaining + 0.004) {
+            if (value != 'cash' &&
+                _effectiveInputAmount > _roundedRemaining + 0.004) {
               _error =
-                  'Cannot exceed ${widget.remaining.toCurrency()} on ${value.toUpperCase()}';
+                  'Cannot exceed ${_roundedRemaining.toCurrency()} on ${value.toUpperCase()}';
             } else {
               _error = null;
             }

@@ -55,7 +55,7 @@ class PaymentBreakdownCard extends StatelessWidget {
           const AppBreakdownItem.divider(),
           AppBreakdownItem(
             icon: Icons.tune_rounded,
-            label: 'Cash Round Off',
+            label: 'Round Off',
             value: roundOffAmount > 0
                 ? '-${roundOffAmount.toCurrency()}'
                 : '+${roundOffAmount.abs().toCurrency()}',
