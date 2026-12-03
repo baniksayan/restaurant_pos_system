@@ -47,5 +47,12 @@
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
         </intent>
+        <!-- Package visibility for installed UPI apps (GPay/PhonePe/Paytm/…) —
+             without this, Razorpay Checkout can't detect them on Android 11+
+             and the UPI tab silently comes up empty. -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="upi"/>
+        </intent>
     </queries>
 </manifest>
