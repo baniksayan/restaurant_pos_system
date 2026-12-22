@@ -18,6 +18,10 @@ class MenuItemCard extends StatefulWidget {
   final bool isVeg;
   final bool canOrder;
   final int quantity;
+  final bool isAvailable;
+  final bool hasOptions;
+  final double? originalPrice;
+  final VoidCallback? onOpenOptions;
   final Function(String, String, double, String, String, Offset)? onAddToCart;
   final VoidCallback? onAdd;
   final VoidCallback? onRemove;
@@ -35,6 +39,10 @@ class MenuItemCard extends StatefulWidget {
     required this.isVeg,
     required this.canOrder,
     required this.quantity,
+    this.isAvailable = true,
+    this.hasOptions = false,
+    this.originalPrice,
+    this.onOpenOptions,
     this.onAddToCart,
     this.onAdd,
     this.onRemove,
@@ -150,7 +158,13 @@ class _MenuItemCardState extends State<MenuItemCard>
   }
 
   void _handleImageTap() {
-    if (!widget.canOrder) return;
+    if (!widget.canOrder || !widget.isAvailable) return;
+
+    if (widget.hasOptions) {
+      _provideAddHapticFeedback();
+      widget.onOpenOptions?.call();
+      return;
+    }
 
     if (widget.quantity == 0 && !_locallySelected) {
       // **IMMEDIATE UI UPDATE: Show blur instantly**
@@ -167,8 +181,14 @@ class _MenuItemCardState extends State<MenuItemCard>
   }
 
   void _handleAdd() {
+    if (!widget.isAvailable) return;
     if (widget.quantity >= 99) {
       HapticFeedback.vibrate();
+      return;
+    }
+    if (widget.hasOptions) {
+      _provideAddHapticFeedback();
+      widget.onOpenOptions?.call();
       return;
     }
     _addToCartWithAnimation();
@@ -428,8 +448,11 @@ class _MenuItemCardState extends State<MenuItemCard>
   Widget build(BuildContext context) {
     // **SHOW BLUR: If locally selected OR has quantity from external state**
     final showMemoryBlur = _locallySelected || widget.quantity > 0;
+    final bool isUnavailable = !widget.isAvailable;
 
-    return Container(
+    return Opacity(
+      opacity: isUnavailable ? 0.5 : 1.0,
+      child: Container(
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
@@ -526,8 +549,31 @@ class _MenuItemCardState extends State<MenuItemCard>
 
                 _buildVegIndicator(),
 
-                // **VISUAL INDICATORS - animated TAP badge**
-                if (!showMemoryBlur && widget.canOrder)
+                // **VISUAL INDICATORS - animated TAP / Unavailable badge**
+                if (isUnavailable)
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.grey[800]!.withValues(alpha: 0.85),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: const Text(
+                        'Unavailable',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  )
+                else if (!showMemoryBlur && widget.canOrder)
                   const Positioned(
                     top: 8,
                     right: 8,
@@ -626,14 +672,57 @@ class _MenuItemCardState extends State<MenuItemCard>
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        widget.price.toCurrencyInt(),
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
-                          color: AppColors.primary,
+                      Expanded(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                widget.price.toCurrencyInt(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.bold,
+                                  color: AppColors.primary,
+                                ),
+                              ),
+                            ),
+                            if (widget.originalPrice != null &&
+                                widget.originalPrice! > widget.price) ...[
+                              const SizedBox(width: 6),
+                              Text(
+                                widget.originalPrice!.toCurrencyInt(),
+                                style: TextStyle(
+                                  fontSize: 11.5,
+                                  decoration: TextDecoration.lineThrough,
+                                  color: Colors.grey[500],
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ],
+                          ],
                         ),
                       ),
+                      if (widget.hasOptions && widget.isAvailable)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: AppColors.primary.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: const Text(
+                            'Customise',
+                            style: TextStyle(
+                              fontSize: 9.5,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.primary,
+                            ),
+                          ),
+                        ),
                     ],
                   ),
                 ],
@@ -641,6 +730,7 @@ class _MenuItemCardState extends State<MenuItemCard>
             ),
           ),
         ],
+      ),
       ),
     );
   }
@@ -679,6 +769,8 @@ class _MenuItemCardState extends State<MenuItemCard>
               child: TextField(
                 controller: _quantityController,
                 focusNode: _focusNode,
+                readOnly: widget.hasOptions,
+                showCursor: !widget.hasOptions,
                 keyboardType: TextInputType.number,
                 textAlign: TextAlign.center,
                 style: const TextStyle(

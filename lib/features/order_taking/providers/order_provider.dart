@@ -53,6 +53,10 @@ class OrderProvider with ChangeNotifier {
     int? totalAdult,
     int? totalChild,
     String? custEmailId,
+    String? customerIdUI,
+    String? tokenNo,
+    String? orderIdentifier,
+    String? custDob,
   }) async {
     _isLoading = true;
     _error = null;
@@ -69,6 +73,10 @@ class OrderProvider with ChangeNotifier {
         totalAdult: totalAdult,
         totalChild: totalChild,
         custEmailId: custEmailId,
+        customerIdUI: customerIdUI,
+        tokenNo: tokenNo,
+        orderIdentifier: orderIdentifier,
+        custDob: custDob,
       );
 
       if (result != null && result.isSuccess == true) {
@@ -79,7 +87,11 @@ class OrderProvider with ChangeNotifier {
         notifyListeners();
         return true;
       } else {
-        _error = result?.data?.response ?? 'Failed to create order head';
+        final msg = result?.message?.trim();
+        _error =
+            (msg != null && msg.isNotEmpty)
+                ? msg
+                : (result?.data?.response ?? 'Failed to create order head');
         _isLoading = false;
         notifyListeners();
         return false;
@@ -92,56 +104,61 @@ class OrderProvider with ChangeNotifier {
     }
   }
 
-  // Create KOT with Order Details
-  Future<CreateKotWithOrderDetailsApiResModel?> createKotWithOrderDetails({
-    required String userId,
-    required int outletId,
+  /// Saves order lines (without prices/names) and creates one KOT ticket via
+  /// `Order/CreateKotWithOrderLines`. Pass `lines: []` on timeout retry.
+  Future<CreateKotWithOrderDetailsApiResModel?> createKotWithOrderLines({
     required String orderId,
-    String kotNote = "",
-    required List<Map<String, dynamic>>
-    cartItems, // Changed from List<CartItem>
+    required List<Map<String, dynamic>> lines,
+    String kotNote = '',
   }) async {
     _isLoading = true;
     _error = null;
     notifyListeners();
 
     try {
-      // Convert cart items to match the exact Postman format that works
-      final orderDetails =
-          cartItems.map((item) {
-            // Match exact Postman format and field order
-            final orderDetail = <String, dynamic>{
-              "productId": item['id'],
-              "productName": item['name'],
-              "categoryId": item['categoryId'] ?? "",
-              "categoryName": item['categoryName'] ?? "",
-              "productPrice": item['price'],
-              "discountPercentage": item['discountPercentage'] ?? 0,
-              "uom": item['uom'] ?? "Plate",
-              "quantity": item['quantity'],
-              "note": item['specialNotes'] ?? "",
-            };
-
-            return orderDetail;
-          }).toList();
-
-      if (kDebugMode) {
-        debugPrint('createKotWithOrderDetails payload: $orderDetails');
-      }
-
-      final result = await ApiService.createKotWithOrderDetails(
-        userId: userId,
-        outletId: outletId,
+      final result = await ApiService.createKotWithOrderLines(
         orderId: orderId,
+        lines: lines,
         kotNote: kotNote,
-        orderDetails: orderDetails,
       );
+
+      if (result != null && result.isSuccess != true) {
+        _error = result.message ?? result.data?.response;
+      }
 
       _isLoading = false;
       notifyListeners();
       return result;
     } catch (e) {
-      _error = 'Error creating KOT with order details: $e';
+      _error = 'Error creating KOT with order lines: $e';
+      _isLoading = false;
+      notifyListeners();
+      return null;
+    }
+  }
+
+  /// Adds order lines without sending a KOT (`Order/SaveOrderLines`).
+  Future<CreateKotWithOrderDetailsApiResModel?> saveOrderLines({
+    required String orderId,
+    required List<Map<String, dynamic>> lines,
+  }) async {
+    _isLoading = true;
+    _error = null;
+    notifyListeners();
+
+    try {
+      final result = await ApiService.saveOrderLines(
+        orderId: orderId,
+        lines: lines,
+      );
+      if (result != null && result.isSuccess != true) {
+        _error = result.message ?? result.data?.response;
+      }
+      _isLoading = false;
+      notifyListeners();
+      return result;
+    } catch (e) {
+      _error = 'Error saving order lines: $e';
       _isLoading = false;
       notifyListeners();
       return null;
@@ -166,11 +183,17 @@ class OrderProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  // Create Phone/Takeaway Order
+  // Create Phone/Takeaway/Channel Order
   Future<bool> createPhoneTakeawayOrder({
     required String orderChannelType,
     required String customerName,
     required String customerPhone,
+    String? customerIdUI,
+    String? orderChannelId,
+    String? waiterId,
+    String? tokenNo,
+    String? orderIdentifier,
+    String? custDob,
   }) async {
     _error = null;
     // Do NOT set _isLoading here — createOrderHead manages it and will
@@ -180,45 +203,69 @@ class OrderProvider with ChangeNotifier {
 
     try {
       final userId = HiveService.getUserId();
-      final waiterId = HiveService.getWaiterId();
+      final resolvedWaiterId =
+          (waiterId != null && waiterId.trim().isNotEmpty)
+              ? waiterId.trim()
+              : HiveService.getWaiterId();
       final outletId = HiveService.getOutletId();
       final token = HiveService.getAuthToken();
 
-      if (userId == null || waiterId == null || outletId == null || token.isEmpty) {
+      if (userId == null ||
+          resolvedWaiterId == null ||
+          outletId == null ||
+          token.isEmpty) {
         _error = 'Missing user authentication data';
         notifyListeners();
         return false;
       }
 
-      // 'Phone' and 'PhoneOrder' are both used as sentinels in different
-      // places — normalise to what the channel-list endpoint expects.
-      final apiChannelType = (orderChannelType == 'PhoneOrder') ? 'Phone' : orderChannelType;
+      String? targetChannelId =
+          (orderChannelId != null && orderChannelId.trim().isNotEmpty)
+              ? orderChannelId.trim()
+              : null;
 
-      final channelsResponse = await ApiService.getOrderChannelListByType(
-        token: token,
-        orderChannelType: apiChannelType,
-        outletId: outletId,
-      );
+      if (targetChannelId == null) {
+        // 'Phone' and 'PhoneOrder' are both used as sentinels in different
+        // places — normalise to what the channel-list endpoint expects.
+        final apiChannelType =
+            (orderChannelType == 'PhoneOrder') ? 'Phone' : orderChannelType;
 
-      if (channelsResponse == null ||
-          channelsResponse.data == null ||
-          channelsResponse.data!.isEmpty) {
-        _error = 'No $orderChannelType channels available';
+        final channelsResponse = await ApiService.getOrderChannelListByType(
+          token: token,
+          orderChannelType: apiChannelType,
+          outletId: outletId,
+        );
+
+        if (channelsResponse == null ||
+            channelsResponse.data == null ||
+            channelsResponse.data!.isEmpty) {
+          _error = 'No $orderChannelType channels available';
+          notifyListeners();
+          return false;
+        }
+
+        targetChannelId = channelsResponse.data!.first.orderChannelId;
+      }
+
+      if (targetChannelId == null || targetChannelId.isEmpty) {
+        _error = 'No $orderChannelType channel ID available';
         notifyListeners();
         return false;
       }
 
-      final orderChannel = channelsResponse.data!.first;
-
       return await createOrderHead(
-        orderChannelId: orderChannel.orderChannelId!,
-        waiterId: waiterId,
+        orderChannelId: targetChannelId,
+        waiterId: resolvedWaiterId,
         customerName: customerName,
         outletId: outletId,
         userId: userId,
         custPhoneNo: customerPhone,
         totalAdult: 1,
         totalChild: 0,
+        customerIdUI: customerIdUI,
+        tokenNo: tokenNo,
+        orderIdentifier: orderIdentifier,
+        custDob: custDob,
       );
     } catch (e) {
       _error = 'Error creating $orderChannelType order: $e';

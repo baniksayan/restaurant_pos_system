@@ -273,6 +273,20 @@ class SavePaymentResponse {
     required this.statusCode,
   });
 
+  /// `Order/SavePayment` returns `isSuccess: true` even when the bill is not
+  /// found; the operation only succeeded when `data.response == true`.
+  bool get isPaymentSaved {
+    if (!isSuccess) return false;
+    if (data is Map) {
+      final resp = data['response'];
+      if (resp is bool) return resp;
+      if (resp is String) return resp.toLowerCase() == 'true';
+      if (resp != null) return false;
+    }
+    if (data is bool) return data;
+    return false;
+  }
+
   factory SavePaymentResponse.fromJson(Map<String, dynamic> json) {
     return SavePaymentResponse(
       data: json['data'],

@@ -148,18 +148,10 @@ class _MainNavigationState extends State<MainNavigation> {
       listen: false,
     );
 
-    // Handle both table orders and phone/takeaway orders
-    String tableId = navProvider.selectedTableId ?? '';
-    String tableName = navProvider.selectedTableName ?? '';
-
-    // For Phone/Takeaway orders, create a virtual table ID based on order type
-    if (tableId.isEmpty && navProvider.selectedOrderType != null) {
-      tableId = navProvider.selectedOrderType!; // 'PhoneOrder' or 'Takeaway'
-      tableName =
-          navProvider.selectedOrderType == 'PhoneOrder'
-              ? 'Phone Order - ${navProvider.customerName ?? "Unknown"}'
-              : 'Takeaway - ${navProvider.customerName ?? "Unknown"}';
-    }
+    // Handle both table orders and dynamic non-table orders
+    final (tableId, tableName) = navProvider.resolveCartTarget(
+      fallbackCustomer: 'Unknown',
+    );
 
     // Ensure both providers are on the same table & specific order context so
     // two groups sharing a table never write into each other's carts.
@@ -200,6 +192,15 @@ class _MainNavigationState extends State<MainNavigation> {
       }
     }
 
+    final matchedItem =
+        menuProvider.apiMenuItems
+            .where((m) => m.productId == itemId)
+            .firstOrNull;
+    final singleServingName =
+        (matchedItem != null && matchedItem.servings.length == 1)
+            ? matchedItem.servings.first.sizeName
+            : null;
+
     // Add item only to AnimatedCartProvider (MenuProvider no longer tracks cart)
     animatedCartProvider.addItem(
       itemId,
@@ -208,8 +209,12 @@ class _MainNavigationState extends State<MainNavigation> {
       tableId,
       tableName,
       orderId: targetOrderId,
+      imageUrl: matchedItem?.imageThumbUrl ?? matchedItem?.imageUrl,
       categoryId: categoryId,
       categoryName: categoryName,
+      uom: matchedItem?.uom,
+      sizeId: matchedItem?.defaultSizeId ?? 0,
+      sizeName: singleServingName,
     );
 
     // MenuProvider no longer tracks cart quantities - removed sync
@@ -282,10 +287,15 @@ class _MainNavigationState extends State<MainNavigation> {
                           navProvider.selectedOrderType,
                       tableName:
                           navProvider.selectedTableName ??
-                          (navProvider.selectedOrderType == 'PhoneOrder'
-                              ? 'Phone Order - ${navProvider.customerName ?? "Unknown"}'
-                              : navProvider.selectedOrderType == 'Takeaway'
-                              ? 'Takeaway - ${navProvider.customerName ?? "Unknown"}'
+                          ((navProvider.selectedOrderType != null &&
+                                  navProvider.selectedOrderType!
+                                      .trim()
+                                      .isNotEmpty)
+                              ? NavigationProvider.formatOrderTypeLabel(
+                                navProvider.selectedOrderType!,
+                                customerName: navProvider.customerName,
+                                fallbackCustomer: 'Unknown',
+                              )
                               : null),
                       selectedLocation: effectiveLocation,
                     ),

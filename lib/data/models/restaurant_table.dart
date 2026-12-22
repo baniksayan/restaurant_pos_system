@@ -13,6 +13,7 @@ class RestaurantTable {
   final TableStatus status;
   final bool kotGenerated;
   final bool billGenerated;
+  final String? channelType;
   final ReservationInfo? reservationInfo;
   final List<ActiveOrder> activeOrders; // NEW: Multiple orders support
 
@@ -25,6 +26,7 @@ class RestaurantTable {
     required this.status,
     required this.kotGenerated,
     required this.billGenerated,
+    this.channelType,
     this.reservationInfo,
     this.activeOrders = const [], // NEW: Default empty list
   });
@@ -96,6 +98,7 @@ class RestaurantTable {
     TableStatus? status,
     bool? kotGenerated,
     bool? billGenerated,
+    String? channelType,
     ReservationInfo? reservationInfo,
     List<ActiveOrder>? activeOrders,
   }) {
@@ -108,6 +111,7 @@ class RestaurantTable {
       status: status ?? this.status,
       kotGenerated: kotGenerated ?? this.kotGenerated,
       billGenerated: billGenerated ?? this.billGenerated,
+      channelType: channelType ?? this.channelType,
       reservationInfo: reservationInfo ?? this.reservationInfo,
       activeOrders: activeOrders ?? this.activeOrders,
     );

@@ -20,36 +20,61 @@ class ItemsListCard extends StatelessWidget {
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 16),
-          ...mergedItems.map(
-            (item) => Container(
-              margin: const EdgeInsets.only(bottom: 12),
+          ...mergedItems.map((item) {
+            bool isAddOn = false;
+            try {
+              isAddOn = (item as dynamic).isAddOnLine == true;
+            } catch (_) {}
+            final rawName = item.name.toString().trim();
+            final displayName =
+                isAddOn && !rawName.startsWith('+') ? '+ $rawName' : rawName;
+            return Container(
+              margin: EdgeInsets.only(left: isAddOn ? 22 : 0, bottom: 12),
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
-                color: Colors.grey[50],
+                color: isAddOn ? const Color(0xFFF8FAFC) : Colors.grey[50],
                 borderRadius: BorderRadius.circular(8),
+                border:
+                    isAddOn
+                        ? Border.all(color: const Color(0xFFE2E8F0), width: 0.8)
+                        : null,
               ),
               child: Row(
                 children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: Colors.orange.withValues(alpha: 0.1),
-                      borderRadius: BorderRadius.circular(8),
+                  if (isAddOn)
+                    const Padding(
+                      padding: EdgeInsets.only(right: 10),
+                      child: Icon(
+                        Icons.subdirectory_arrow_right_rounded,
+                        size: 18,
+                        color: Color(0xFF64748B),
+                      ),
+                    )
+                  else
+                    Container(
+                      width: 40,
+                      height: 40,
+                      decoration: BoxDecoration(
+                        color: Colors.orange.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Icon(
+                        Icons.restaurant,
+                        color: Colors.orange,
+                        size: 20,
+                      ),
                     ),
-                    child: const Icon(
-                      Icons.restaurant,
-                      color: Colors.orange,
-                      size: 20,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
+                  if (!isAddOn) const SizedBox(width: 12),
                   Expanded(
                     child: Text(
-                      item.name,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 14,
+                      displayName,
+                      style: TextStyle(
+                        fontWeight: isAddOn ? FontWeight.w600 : FontWeight.bold,
+                        fontSize: isAddOn ? 13 : 14,
+                        color:
+                            isAddOn
+                                ? const Color(0xFF334155)
+                                : AppColors.textPrimary,
                       ),
                     ),
                   ),
@@ -86,8 +111,8 @@ class ItemsListCard extends StatelessWidget {
                   ),
                 ],
               ),
-            ),
-          ),
+            );
+          }),
         ],
       ),
     );

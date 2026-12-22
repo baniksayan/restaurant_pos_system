@@ -5,11 +5,13 @@ import 'package:restaurant_pos_system/core/constants/app_strings.dart';
 
 class RejectOrderDialog extends StatefulWidget {
   final ChefOrder order;
+  final String? itemName;
   final Function(String reason) onConfirmReject;
 
   const RejectOrderDialog({
     super.key,
     required this.order,
+    this.itemName,
     required this.onConfirmReject,
   });
 
@@ -62,7 +64,9 @@ class _RejectOrderDialogState extends State<RejectOrderDialog> {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  'Reject Order #${widget.order.orderNumber}?',
+                  widget.itemName != null && widget.itemName!.trim().isNotEmpty
+                      ? 'Reject Item?'
+                      : 'Reject Order #${widget.order.orderNumber}?',
                   style: const TextStyle(
                     fontSize: 18,
                     fontWeight: FontWeight.w800,
@@ -70,7 +74,9 @@ class _RejectOrderDialogState extends State<RejectOrderDialog> {
                   ),
                 ),
                 Text(
-                  widget.order.tableNumber,
+                  widget.itemName != null && widget.itemName!.trim().isNotEmpty
+                      ? '${widget.itemName!.trim()} • ${widget.order.tableNumber}'
+                      : widget.order.tableNumber,
                   style: const TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -87,9 +93,11 @@ class _RejectOrderDialogState extends State<RejectOrderDialog> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'Select reason for order rejection:',
-              style: TextStyle(
+            Text(
+              widget.itemName != null && widget.itemName!.trim().isNotEmpty
+                  ? 'Select reason for rejecting this dish:'
+                  : 'Select reason for order rejection:',
+              style: const TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,
                 color: AppColors.textSecondary,
@@ -198,9 +206,11 @@ class _RejectOrderDialogState extends State<RejectOrderDialog> {
             widget.onConfirmReject(finalReason);
             Navigator.pop(context);
           },
-          child: const Text(
-            'Reject Order',
-            style: TextStyle(fontWeight: FontWeight.w700),
+          child: Text(
+            widget.itemName != null && widget.itemName!.trim().isNotEmpty
+                ? 'Reject Item'
+                : 'Reject Order',
+            style: const TextStyle(fontWeight: FontWeight.w700),
           ),
         ),
       ],

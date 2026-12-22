@@ -201,14 +201,11 @@ class _MenuViewState extends State<MenuView> {
               'MenuView DEBUG: selectedOrderType = ${navProvider.selectedOrderType}',
             );
 
-            // Can order if table is selected OR if phone/takeaway order is active
+            // Can order if table is selected OR if any non-table order channel is active
             final canOrder =
                 widget.selectedTableId != null ||
                 (navProvider.selectedOrderType != null &&
-                    [
-                      'PhoneOrder',
-                      'Takeaway',
-                    ].contains(navProvider.selectedOrderType));
+                    navProvider.selectedOrderType!.trim().isNotEmpty);
 
             debugPrint('MenuView DEBUG: canOrder = $canOrder');
 
@@ -371,8 +368,13 @@ class _MenuViewState extends State<MenuView> {
   }
 
   String? _getOrderDisplayName(NavigationProvider navProvider) {
-    if (navProvider.selectedOrderType != null) {
-      return '${navProvider.selectedOrderType} Order - ${navProvider.customerName}';
+    if (navProvider.selectedOrderType != null &&
+        navProvider.selectedOrderType!.trim().isNotEmpty) {
+      return NavigationProvider.formatOrderTypeLabel(
+        navProvider.selectedOrderType!,
+        customerName: navProvider.customerName,
+        fallbackCustomer: 'Customer',
+      );
     }
     return null;
   }

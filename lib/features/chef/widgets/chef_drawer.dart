@@ -6,6 +6,8 @@ import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/core/constants/app_gradients.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:restaurant_pos_system/features/auth/providers/auth_provider.dart';
+import 'package:restaurant_pos_system/features/auth/views/switch_role_screen.dart';
+import 'package:restaurant_pos_system/features/auth/widgets/switch_restaurant_dialog.dart';
 import 'package:restaurant_pos_system/features/chef/providers/chef_provider.dart';
 import 'package:restaurant_pos_system/features/dashboard/providers/dashboard_provider.dart';
 import 'package:restaurant_pos_system/features/profile/views/profile_view.dart';
@@ -134,6 +136,35 @@ class ChefDrawer extends StatelessWidget {
                               );
                             },
                           ),
+                          const SizedBox(height: 8),
+                          if (AuthProvider.maybeOf(context, listen: true)
+                              case final authProvider?
+                              when authProvider.eligibleRoles.isNotEmpty) ...[
+                            _buildCleanNavTile(
+                              title: AppStrings.auth.switchRole,
+                              subtitle: authProvider.switchRoleMenuSubtitle,
+                              icon: Icons.badge_outlined,
+                              onTap: () {
+                                Navigator.pop(context);
+                                Navigator.push(
+                                  context,
+                                  MaterialPageRoute(
+                                    builder: (_) => const SwitchRoleScreen(),
+                                  ),
+                                );
+                              },
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          _buildCleanNavTile(
+                            title: AppStrings.auth.switchRestaurant,
+                            subtitle: AppStrings.auth.switchRestaurantSubtitle,
+                            icon: Icons.swap_horiz_rounded,
+                            onTap: () {
+                              Navigator.pop(context);
+                              SwitchRestaurantDialog.show(context);
+                            },
+                          ),
                           const SizedBox(height: 12),
                         ],
                       ),
@@ -177,6 +208,7 @@ class ChefDrawer extends StatelessWidget {
   }
 
   Widget _buildDrawerHeader(ChefProvider chefProvider) {
+    final restaurantName = (HiveService.getRestaurantName() ?? '').trim();
     return Container(
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.fromLTRB(14, 12, 14, 8),
@@ -228,14 +260,16 @@ class ChefDrawer extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
-                  'WhizEats KDS',
-                  style: TextStyle(
+                Text(
+                  restaurantName.isNotEmpty ? restaurantName : 'WhizEats KDS',
+                  style: const TextStyle(
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
                     color: AppColors.textPrimary,
                     letterSpacing: -0.2,
                   ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
                 const SizedBox(height: 1),
                 Text(

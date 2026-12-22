@@ -699,7 +699,7 @@ class _PaymentPageState extends State<PaymentPage>
         request: savePaymentRequest,
       );
 
-      if (response?.isSuccess == true) {
+      if (response?.isPaymentSaved == true) {
         final now = DateTime.now();
         if (widget.billId != null && widget.billId!.isNotEmpty) {
           await HiveService.saveBillTimestamp(widget.billId!, now);
@@ -790,13 +790,17 @@ class _PaymentPageState extends State<PaymentPage>
           );
         }
       } else {
-        throw Exception('Failed to save payment: ${response?.message}');
+        final msg = (response?.message ?? '').trim();
+        throw Exception(msg.isNotEmpty ? msg : 'Failed to save payment');
       }
     } catch (e) {
       debugPrint('Error in payment processing: $e');
       if (mounted) {
         setState(() => _processing = false);
-        AppSnackBar.showError(context, 'Payment failed: $e');
+        final raw = e.toString();
+        final cleanMsg =
+            raw.startsWith('Exception: ') ? raw.substring(11) : raw;
+        AppSnackBar.showError(context, cleanMsg);
       }
     }
   }

@@ -51,24 +51,48 @@ class BillItemMerger {
     return '$nameKey##$priceKey##$uomKey';
   }
 
-  /// Merges a list of [CartItem]s so that repeated identical items
-  /// are combined into a single entry with summed quantities and merged notes.
-  /// The original insertion order of distinct items is preserved.
+  /// Merges a list of [CartItem]s so that repeated identical plain items
+  /// are combined into a single entry with summed quantities and merged notes,
+  /// while excluding cancelled lines (`orderStatusId == 6`) and keeping dishes
+  /// with child add-ons paired directly with their nested add-on lines.
   static List<CartItem> mergeCartItems(List<CartItem> items) {
     if (items.isEmpty) return const [];
 
-    final Map<String, CartItem> map = {};
+    final activeItems = items.where((i) => !i.isCancelled).toList();
+    if (activeItems.isEmpty) return const [];
 
-    for (final item in items) {
+    final Set<String> parentIds = {
+      for (final item in activeItems)
+        if ((item.parentOrderDetailId ?? '').trim().isNotEmpty)
+          item.parentOrderDetailId!.trim(),
+    };
+
+    // Reorder child add-ons directly beneath their parent dish when hierarchy IDs exist.
+    final List<CartItem> ordered = _orderWithHierarchy(activeItems, parentIds);
+
+    final List<CartItem> result = [];
+    final Map<String, int> keyToIndex = {};
+
+    for (final item in ordered) {
+      final orderDetailId = (item.orderDetailId ?? '').trim();
+      final isParentWithChildren =
+          orderDetailId.isNotEmpty && parentIds.contains(orderDetailId);
+      if (item.isAddOnLine || isParentWithChildren) {
+        result.add(item.copyWith());
+        continue;
+      }
+
       final key = cartItemKey(item);
-      if (!map.containsKey(key)) {
-        map[key] = item.copyWith();
+      if (!keyToIndex.containsKey(key)) {
+        keyToIndex[key] = result.length;
+        result.add(item.copyWith());
       } else {
-        final existing = map[key]!;
+        final idx = keyToIndex[key]!;
+        final existing = result[idx];
         final newQuantity = existing.quantity + item.quantity;
         final mergedNotes = mergeNotes(existing.specialNotes, item.specialNotes);
 
-        map[key] = existing.copyWith(
+        result[idx] = existing.copyWith(
           quantity: newQuantity,
           specialNotes: mergedNotes,
           imageUrl: existing.imageUrl ?? item.imageUrl,
@@ -82,7 +106,44 @@ class BillItemMerger {
       }
     }
 
-    return map.values.toList();
+    return result;
+  }
+
+  static List<CartItem> _orderWithHierarchy(
+    List<CartItem> items,
+    Set<String> parentIds,
+  ) {
+    if (parentIds.isEmpty) return items;
+
+    final Map<String, List<CartItem>> childrenByParent = {};
+    final Set<String> presentParentIds = {
+      for (final i in items)
+        if (!i.isAddOnLine && (i.orderDetailId ?? '').trim().isNotEmpty)
+          i.orderDetailId!.trim(),
+    };
+
+    for (final i in items) {
+      final pid = (i.parentOrderDetailId ?? '').trim();
+      if (i.isAddOnLine && pid.isNotEmpty && presentParentIds.contains(pid)) {
+        childrenByParent.putIfAbsent(pid, () => []).add(i);
+      }
+    }
+
+    if (childrenByParent.isEmpty) return items;
+
+    final List<CartItem> ordered = [];
+    for (final i in items) {
+      final pid = (i.parentOrderDetailId ?? '').trim();
+      if (i.isAddOnLine && pid.isNotEmpty && presentParentIds.contains(pid)) {
+        continue;
+      }
+      ordered.add(i);
+      final id = (i.orderDetailId ?? '').trim();
+      if (id.isNotEmpty && childrenByParent.containsKey(id)) {
+        ordered.addAll(childrenByParent[id]!);
+      }
+    }
+    return ordered;
   }
 
   /// Duck-typed merger for dynamic lists of items (e.g., used by PDF generation
@@ -95,7 +156,7 @@ class BillItemMerger {
       return mergeCartItems(items.cast<CartItem>());
     }
 
-    final Map<String, CartItem> map = {};
+    final List<CartItem> normalized = [];
 
     for (final item in items) {
       String name = 'Item';
@@ -106,16 +167,15 @@ class BillItemMerger {
       String tableId = '';
       String tableName = '';
       String id = '';
+      String? orderDetailId;
+      String? parentOrderDetailId;
+      String? lineType;
+      String? sizeName;
+      int? orderStatusId;
 
       if (item is CartItem) {
-        name = item.name.trim().isNotEmpty ? item.name.trim() : 'Item';
-        price = item.price;
-        quantity = item.quantity;
-        specialNotes = item.specialNotes;
-        uom = item.uom;
-        tableId = item.tableId;
-        tableName = item.tableName;
-        id = item.id;
+        normalized.add(item);
+        continue;
       } else if (item is BillOrderDetails) {
         name = item.itemName.trim().isNotEmpty ? item.itemName.trim() : 'Item';
         quantity = item.orderQty.round();
@@ -123,6 +183,10 @@ class BillItemMerger {
         price = item.effectiveUnitPrice;
         uom = item.uom.isNotEmpty ? item.uom : null;
         id = item.orderId;
+        orderDetailId = item.orderDetailId;
+        parentOrderDetailId = item.parentOrderDetailId;
+        lineType = item.lineType;
+        sizeName = item.sizeName;
       } else if (item is Map) {
         name = (item['itemName'] ?? item['productName'] ?? item['name'] ?? 'Item').toString().trim();
         final rawPrice = item['itemPrice'] ?? item['price'] ?? item['rate'];
@@ -143,6 +207,12 @@ class BillItemMerger {
         tableId = (item['tableId'] ?? '').toString();
         tableName = (item['tableName'] ?? '').toString();
         id = (item['orderId'] ?? item['id'] ?? name).toString();
+        orderDetailId = item['orderDetailId']?.toString();
+        parentOrderDetailId = item['parentOrderDetailId']?.toString();
+        lineType = item['lineType']?.toString();
+        sizeName = item['sizeName']?.toString();
+        final rawStatus = item['orderStatusId'];
+        if (rawStatus is num) orderStatusId = rawStatus.toInt();
       } else {
         try {
           name = ((item as dynamic).name ?? (item as dynamic).itemName ?? 'Item').toString().trim();
@@ -179,12 +249,22 @@ class BillItemMerger {
         try {
           id = ((item as dynamic).id ?? name).toString();
         } catch (_) {}
+        try {
+          orderDetailId = (item as dynamic).orderDetailId as String?;
+        } catch (_) {}
+        try {
+          parentOrderDetailId = (item as dynamic).parentOrderDetailId as String?;
+        } catch (_) {}
+        try {
+          lineType = (item as dynamic).lineType as String?;
+        } catch (_) {}
+        try {
+          sizeName = (item as dynamic).sizeName as String?;
+        } catch (_) {}
       }
 
-      final key = '${name.toLowerCase()}##${price.toStringAsFixed(2)}##${(uom ?? '').toLowerCase()}';
-
-      if (!map.containsKey(key)) {
-        map[key] = CartItem(
+      normalized.add(
+        CartItem(
           id: id.isNotEmpty ? id : name,
           name: name,
           price: price,
@@ -193,20 +273,19 @@ class BillItemMerger {
           tableName: tableName,
           specialNotes: specialNotes,
           uom: uom,
-        );
-      } else {
-        final existing = map[key]!;
-        final newQty = existing.quantity + quantity;
-        final mergedNotes = mergeNotes(existing.specialNotes, specialNotes);
-
-        map[key] = existing.copyWith(
-          quantity: newQty,
-          specialNotes: mergedNotes,
-        );
-      }
+          sizeName: sizeName,
+          orderDetailId: orderDetailId,
+          parentOrderDetailId: parentOrderDetailId,
+          lineType:
+              (lineType != null && lineType.trim().isNotEmpty)
+                  ? lineType.trim()
+                  : 'Item',
+          orderStatusId: orderStatusId,
+        ),
+      );
     }
 
-    return map.values.toList();
+    return mergeCartItems(normalized);
   }
 }
 

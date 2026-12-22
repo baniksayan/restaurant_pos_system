@@ -10,6 +10,7 @@ import '../models/chef_order_model.dart';
 class ChefProvider extends ChangeNotifier {
   List<ChefOrder> _orders = [];
   final List<ChefMenuItem> _menuItems = [];
+  final Set<String> _updatingOrderIds = {};
   bool _isLoading = false;
   String? _errorMessage;
   String _selectedStatusFilter = 'All Statuses';
@@ -31,6 +32,7 @@ class ChefProvider extends ChangeNotifier {
   List<ChefMenuItem> get menuItems => _menuItems;
   List<ChefMenuItem> get filteredMenuItems => _menuItems;
   bool get isLoading => _isLoading;
+  bool isOrderUpdating(String orderId) => _updatingOrderIds.contains(orderId);
   String? get errorMessage => _errorMessage;
   String get selectedStatusFilter => _selectedStatusFilter;
   String get selectedLocation => _selectedLocation;
@@ -73,6 +75,13 @@ class ChefProvider extends ChangeNotifier {
     if (autoFetch) {
       fetchOrders();
     }
+  }
+
+  void startPolling() => _startPolling();
+
+  void stopPolling() {
+    _pollingTimer?.cancel();
+    _pollingTimer = null;
   }
 
   void _startPolling() {
@@ -201,6 +210,7 @@ class ChefProvider extends ChangeNotifier {
     _pollingTimer?.cancel();
     _orders = [];
     _locations = [];
+    _updatingOrderIds.clear();
     _selectedLocation = '';
     _selectedLocationId = null;
     _isLoading = false;
@@ -243,8 +253,15 @@ class ChefProvider extends ChangeNotifier {
     }
 
     try {
-      final fetched = await ChefApi.fetchChefOrders(outletId: targetOutletId);
-      _orders = fetched;
+      final result = await ChefApi.fetchChefOrdersResult(
+        outletId: targetOutletId,
+      );
+      if (result.isSuccess) {
+        _orders = result.data ?? const [];
+        _errorMessage = null;
+      } else if (!silent || _orders.isEmpty) {
+        _errorMessage = result.message;
+      }
     } catch (e, st) {
       if (kDebugMode) {
         debugPrint('ChefProvider.fetchOrders error: $e');
@@ -336,12 +353,70 @@ class ChefProvider extends ChangeNotifier {
       _orders.where((o) => o.status == ChefOrderStatus.ready).length;
   int get totalOrdersCount => _orders.length;
 
-  // Item availability compatibility
-  void setMenuSearchQuery(String query) {}
-  void setSelectedMenuCategory(String category) {}
-  void markItemUnavailable(String id, String reason) {}
-  void markItemAvailable(String id) {}
-  int getActiveOrderImpact(String name) => 0;
+  /// Reject a single dish line on a KOT ticket via `Order/updateKotDetails`
+  /// (`statusId: 4` with `reason`). Any child add-on/choice rows sharing its
+  /// `orderDetailId` are removed together with the dish locally.
+  Future<bool> rejectOrderItem(
+    String orderId,
+    String kotId,
+    String reason, {
+    String? orderDetailId,
+  }) async {
+    final trimmedKotId = kotId.trim();
+    if (trimmedKotId.isEmpty) return false;
+
+    final index = _orders.indexWhere((o) => o.id == orderId);
+    if (index == -1) return false;
+
+    final previous = _orders[index].copyWith(
+      items: List<ChefOrderItem>.from(_orders[index].items),
+    );
+    final trimmedDetailId = orderDetailId?.trim();
+
+    final remainingItems =
+        _orders[index].items.where((item) {
+          if (item.id == trimmedKotId) return false;
+          if (trimmedDetailId != null &&
+              trimmedDetailId.isNotEmpty &&
+              item.parentOrderDetailId?.trim() == trimmedDetailId) {
+            return false;
+          }
+          return true;
+        }).toList();
+
+    if (remainingItems.isEmpty) {
+      _orders[index].status = ChefOrderStatus.rejected;
+      _orders[index].rejectionReason = reason;
+      _orders[index].completedTime = DateTime.now();
+    } else {
+      _orders[index] = _orders[index].copyWith(items: remainingItems);
+    }
+    notifyListeners();
+
+    try {
+      final result = await ChefApi.updateKotStatusResult(
+        kotId: trimmedKotId,
+        statusId: 4,
+        reason: reason,
+      );
+      if (!result.isSuccess) {
+        _orders[index] = previous;
+        _errorMessage = result.message;
+        notifyListeners();
+        return false;
+      }
+      _errorMessage = null;
+      await fetchOrders(silent: true);
+      return true;
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('ChefProvider.rejectOrderItem error: $e');
+      }
+      _orders[index] = previous;
+      notifyListeners();
+      return false;
+    }
+  }
 
   // Filter & Navigation controls
   void changeTabIndex(int index) {
@@ -398,6 +473,8 @@ class ChefProvider extends ChangeNotifier {
     // Clear current orders immediately so stale orders from previous outlet
     // are never displayed.
     _orders = [];
+    _updatingOrderIds.clear();
+    _errorMessage = null;
     notifyListeners();
 
     if (fetchNewOrders) {
@@ -407,8 +484,8 @@ class ChefProvider extends ChangeNotifier {
 
   // Order state workflow:
   // Step 1: In Queue -> Chef approves order, moving it to Preparing
-  void approveOrder(String orderId) {
-    _updateOrderStatusOptimistic(
+  Future<bool> approveOrder(String orderId) {
+    return _updateOrderStatusOptimistic(
       orderId,
       ChefOrderStatus.preparing,
       apiStatus: 'preparing',
@@ -417,8 +494,8 @@ class ChefProvider extends ChangeNotifier {
   }
 
   // Step 1: In Queue -> Chef rejects order
-  void rejectOrder(String orderId, String reason) {
-    _updateOrderStatusOptimistic(
+  Future<bool> rejectOrder(String orderId, String reason) {
+    return _updateOrderStatusOptimistic(
       orderId,
       ChefOrderStatus.rejected,
       apiStatus: 'rejected',
@@ -428,8 +505,8 @@ class ChefProvider extends ChangeNotifier {
   }
 
   // Step 2: In Preparing -> Chef marks Ready to Serve, moving it to Serve
-  void markReadyToServe(String orderId) {
-    _updateOrderStatusOptimistic(
+  Future<bool> markReadyToServe(String orderId) {
+    return _updateOrderStatusOptimistic(
       orderId,
       ChefOrderStatus.ready,
       apiStatus: 'ready',
@@ -447,8 +524,8 @@ class ChefProvider extends ChangeNotifier {
   // Alias for backward compatibility
   void giveOrder(String orderId) => confirmPassHandover(orderId);
 
-  /// Internal helper: optimistic update + backend sync via updateKotDetails
-  Future<void> _updateOrderStatusOptimistic(
+  /// Internal helper: optimistic update + backend sync via UpdateKotHeadStatus / updateKotDetails
+  Future<bool> _updateOrderStatusOptimistic(
     String orderId,
     ChefOrderStatus targetStatus, {
     required String apiStatus,
@@ -463,13 +540,17 @@ class ChefProvider extends ChangeNotifier {
           '[ChefProvider] Chef cannot set STATUS 5 (Served). Operator/Waiter owns this transition.',
         );
       }
-      return;
+      return false;
     }
 
+    if (_updatingOrderIds.contains(orderId)) return false;
+
     final index = _orders.indexWhere((o) => o.id == orderId);
-    if (index == -1) return;
+    if (index == -1) return false;
 
     final previous = _orders[index].copyWith();
+    _updatingOrderIds.add(orderId);
+    _errorMessage = null;
 
     // Apply optimistic changes locally
     _orders[index].status = targetStatus;
@@ -501,35 +582,65 @@ class ChefProvider extends ChangeNotifier {
           kotStatusId = 4;
           break;
         case ChefOrderStatus.served:
-          return; // Strictly forbidden for Chef
+          return false; // Strictly forbidden for Chef
       }
 
-      final kotIds =
-          _orders[index].items
-              .map((i) => i.id)
-              .where((id) => id.isNotEmpty)
-              .toSet()
-              .toList();
-
-      final targetIds = kotIds.isNotEmpty ? kotIds : [orderId];
-
-      final results = await Future.wait(
-        targetIds.map(
-          (k) => ChefApi.updateKotStatus(kotId: k, statusId: kotStatusId),
-        ),
-      );
-
-      if (results.any((r) => r != true)) {
-        // Revert optimistic changes if any update failed
-        _orders[index] = previous;
-        notifyListeners();
+      final headId = _orders[index].kotHeadId?.trim();
+      final bool updated;
+      String? failureMessage;
+      if (headId != null && headId.isNotEmpty) {
+        final result = await ChefApi.updateKotHeadStatusResult(
+          kotHeadId: headId,
+          statusId: kotStatusId,
+          reason: setRejectionReason,
+        );
+        updated = result.isSuccess;
+        if (!updated) failureMessage = result.message;
       } else {
-        // On success, refresh to pick up any backend-side changes
-        await fetchOrders();
+        final kotIds =
+            _orders[index].items
+                .map((i) => i.id)
+                .where((id) => id.isNotEmpty)
+                .toSet()
+                .toList();
+        final targetIds = kotIds.isNotEmpty ? kotIds : [orderId];
+        final results = await Future.wait(
+          targetIds.map(
+            (k) => ChefApi.updateKotStatusResult(
+              kotId: k,
+              statusId: kotStatusId,
+              reason: setRejectionReason,
+            ),
+          ),
+        );
+        final failed = results.where((r) => !r.isSuccess).firstOrNull;
+        updated = failed == null;
+        failureMessage = failed?.message;
       }
+
+      if (!updated) {
+        // Revert optimistic changes if update failed
+        _orders[index] = previous;
+        _errorMessage =
+            (failureMessage != null && failureMessage.trim().isNotEmpty)
+                ? failureMessage.trim()
+                : 'Could not update order status.';
+        notifyListeners();
+        return false;
+      }
+
+      _errorMessage = null;
+      // On success, refresh to pick up any backend-side changes
+      await fetchOrders(silent: true);
+      return true;
     } catch (e) {
       if (kDebugMode) debugPrint('ChefProvider._updateOrderStatus error: $e');
       _orders[index] = previous;
+      _errorMessage = 'Could not update order status.';
+      notifyListeners();
+      return false;
+    } finally {
+      _updatingOrderIds.remove(orderId);
       notifyListeners();
     }
   }

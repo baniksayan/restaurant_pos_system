@@ -12,13 +12,18 @@ class CreateOrderHeadApiResModel {
   });
 
   CreateOrderHeadApiResModel.fromJson(Map<String, dynamic> json) {
+    final rawData = json['data'];
     data =
-        json['data'] != null
-            ? OrderHeadResponseData.fromJson(json['data'])
-            : null;
-    message = json['message'];
-    isSuccess = json['isSuccess'];
-    statusCode = json['statusCode'];
+        rawData is Map<String, dynamic>
+            ? OrderHeadResponseData.fromJson(rawData)
+            : (rawData is Map
+                ? OrderHeadResponseData.fromJson(
+                    Map<String, dynamic>.from(rawData),
+                  )
+                : null);
+    message = json['message']?.toString();
+    isSuccess = json['isSuccess'] is bool ? json['isSuccess'] as bool : null;
+    statusCode = (json['statusCode'] as num?)?.toInt();
   }
 
   Map<String, dynamic> toJson() {

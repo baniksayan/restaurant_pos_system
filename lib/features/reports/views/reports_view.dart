@@ -2,8 +2,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
 import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
+import 'package:restaurant_pos_system/core/utils/date_time_formatter.dart';
+import 'package:restaurant_pos_system/data/local/hive_service.dart';
+import 'package:restaurant_pos_system/data/remote/api_service.dart';
+import 'package:restaurant_pos_system/features/dashboard/providers/table_provider.dart';
 import '../services/reports_csv_service.dart';
 import '../services/reports_pdf_service.dart';
 import 'package:restaurant_pos_system/core/constants/app_strings.dart';
@@ -21,6 +26,11 @@ class _ReportsViewState extends State<ReportsView>
   String _selectedTimeFrame = 'Last 7 Days';
   String _revenueViewType = 'Daily';
   int _selectedDayIndex = -1;
+
+  bool _isLoadingReport = false;
+  List<Map<String, dynamic>> _reportOrders = [];
+  List<Map<String, dynamic>> _headOrders = [];
+  int _tableCount = 0;
 
   final List<String> _timeFrames = [
     'Today',
@@ -44,6 +54,68 @@ class _ReportsViewState extends State<ReportsView>
       CurvedAnimation(parent: _animationController, curve: Curves.easeInOut),
     );
     _animationController.forward();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadReportsData());
+  }
+
+  ({DateTime from, DateTime to}) _resolveDateRange() {
+    final now = DateTime.now();
+    final todayEnd = DateTime(now.year, now.month, now.day, 23, 59, 59);
+    switch (_selectedTimeFrame) {
+      case 'Today':
+        return (from: DateTime(now.year, now.month, now.day), to: todayEnd);
+      case 'Last 7 Days':
+        final d = now.subtract(const Duration(days: 6));
+        return (from: DateTime(d.year, d.month, d.day), to: todayEnd);
+      case 'Last 30 Days':
+        final d = now.subtract(const Duration(days: 29));
+        return (from: DateTime(d.year, d.month, d.day), to: todayEnd);
+      case 'This Month':
+        return (from: DateTime(now.year, now.month, 1), to: todayEnd);
+      case 'Last 3 Months':
+        return (
+          from: DateTime(now.year, now.month - 3, now.day),
+          to: todayEnd,
+        );
+      default:
+        final d = now.subtract(const Duration(days: 6));
+        return (from: DateTime(d.year, d.month, d.day), to: todayEnd);
+    }
+  }
+
+  Future<void> _loadReportsData() async {
+    final outletId = HiveService.getOutletId();
+    if (outletId == null || outletId <= 0) return;
+
+    try {
+      _tableCount =
+          Provider.of<TableProvider>(context, listen: false).tables.length;
+    } catch (_) {}
+
+    if (mounted) setState(() => _isLoadingReport = true);
+
+    try {
+      final range = _resolveDateRange();
+      final results = await Future.wait([
+        ApiService.getOrderReportByDate(
+          outletId: outletId,
+          fromDate: range.from,
+          toDate: range.to,
+        ),
+        ApiService.getOrderHeadList(
+          outletId: outletId,
+          from: range.from,
+          to: range.to,
+        ),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        _reportOrders = results[0] ?? [];
+        _headOrders = results[1] ?? [];
+      });
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _isLoadingReport = false);
+    }
   }
 
   @override
@@ -150,6 +222,18 @@ class _ReportsViewState extends State<ReportsView>
                   ],
                 ),
               ),
+              if (_isLoadingReport)
+                const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              else
+                IconButton(
+                  tooltip: 'Refresh report',
+                  onPressed: _loadReportsData,
+                  icon: const Icon(Icons.refresh_rounded),
+                ),
             ],
           ),
           const SizedBox(height: 20),
@@ -203,6 +287,7 @@ class _ReportsViewState extends State<ReportsView>
                         _selectedDayIndex = -1; // Reset day selection
                       });
                       _animateDataChange();
+                      _loadReportsData();
                     }
                   },
                 ),
@@ -949,291 +1034,208 @@ class _ReportsViewState extends State<ReportsView>
     );
   }
 
-  // Data Methods
-  Map<String, String> _getKPIData() {
-    switch (_selectedTimeFrame) {
-      case 'Today':
-        return {
-          'revenue': 3245.toCurrencyInt(),
-          'revenueChange': '+5%',
-          'orders': '47',
-          'ordersChange': '+12%',
-          'avgOrder': 69.04.toCurrencyWithoutSymbol(),
-          'avgOrderChange': '+3%',
-          'turnover': '1.8x',
-          'turnoverChange': '+8%',
-        };
-      case 'Last 7 Days':
-        return {
-          'revenue': 12450.toCurrencyInt(),
-          'revenueChange': '+12%',
-          'orders': '320',
-          'ordersChange': '-5%',
-          'avgOrder': 38.91.toCurrencyWithoutSymbol(),
-          'avgOrderChange': '+8%',
-          'turnover': '2.1x',
-          'turnoverChange': '+15%',
-        };
-      case 'Last 30 Days':
-        return {
-          'revenue': 54780.toCurrencyInt(),
-          'revenueChange': '+18%',
-          'orders': '1,245',
-          'ordersChange': '+22%',
-          'avgOrder': 44.02.toCurrencyWithoutSymbol(),
-          'avgOrderChange': '+15%',
-          'turnover': '2.4x',
-          'turnoverChange': '+25%',
-        };
-      case 'This Month':
-        return {
-          'revenue': 48920.toCurrencyInt(),
-          'revenueChange': '+14%',
-          'orders': '1,089',
-          'ordersChange': '+8%',
-          'avgOrder': 44.93.toCurrencyWithoutSymbol(),
-          'avgOrderChange': '+12%',
-          'turnover': '2.3x',
-          'turnoverChange': '+18%',
-        };
-      case 'Last 3 Months':
-        return {
-          'revenue': 184350.toCurrencyInt(),
-          'revenueChange': '+28%',
-          'orders': '4,567',
-          'ordersChange': '+35%',
-          'avgOrder': 40.38.toCurrencyWithoutSymbol(),
-          'avgOrderChange': '+18%',
-          'turnover': '2.6x',
-          'turnoverChange': '+32%',
-        };
-      default:
-        return {
-          'revenue': 12450.toCurrencyInt(),
-          'revenueChange': '+12%',
-          'orders': '320',
-          'ordersChange': '-5%',
-          'avgOrder': 38.91.toCurrencyWithoutSymbol(),
-          'avgOrderChange': '+8%',
-          'turnover': '2.1x',
-          'turnoverChange': '+15%',
-        };
+  double _asDouble(dynamic value) {
+    if (value is num) return value.toDouble();
+    return double.tryParse(value?.toString() ?? '') ?? 0.0;
+  }
+
+  DateTime? _parseReportOrderDate(Map<String, dynamic> row) {
+    return DateTimeFormatter.parseDateTime(row['orderDate']) ??
+        DateTimeFormatter.parseDateTime(row['orderDateString']);
+  }
+
+  List<double> _weekdayOrderCounts() {
+    final counts = List<double>.filled(7, 0);
+    for (final row in _reportOrders) {
+      final dt = _parseReportOrderDate(row);
+      if (dt != null) {
+        counts[dt.weekday - 1] += 1;
+      }
     }
+    return counts;
+  }
+
+  List<double> _weekdayRevenues() {
+    final sums = List<double>.filled(7, 0);
+    for (final row in _reportOrders) {
+      final dt = _parseReportOrderDate(row);
+      if (dt != null) {
+        sums[dt.weekday - 1] += _asDouble(row['orderTotalInclTax']);
+      }
+    }
+    return sums;
+  }
+
+  // Live API Data Methods (Order/GetOrderReportByDate + Order/getOrderHeadList)
+  Map<String, String> _getKPIData() {
+    final totalOrders = _reportOrders.length;
+    final totalRevenue = _reportOrders.fold<double>(
+      0.0,
+      (sum, row) => sum + _asDouble(row['orderTotalInclTax']),
+    );
+    final avgOrder = totalOrders > 0 ? totalRevenue / totalOrders : 0.0;
+    final paidOrders =
+        _reportOrders.where((r) => r['isPaid'] == 1 || r['isPaid'] == true).length;
+    final billedOrders =
+        _reportOrders.where((r) => r['isBilled'] == true).length;
+    final turnover =
+        _tableCount > 0
+            ? '${(totalOrders / _tableCount).toStringAsFixed(1)}x'
+            : 'N/A';
+
+    return {
+      'revenue': totalRevenue.round().toCurrencyInt(),
+      'revenueChange': '+$paidOrders paid',
+      'orders': NumberFormat('#,###').format(totalOrders),
+      'ordersChange': '+$billedOrders billed',
+      'avgOrder': avgOrder.toCurrencyWithoutSymbol(),
+      'avgOrderChange': _reportOrders.isEmpty ? '0 orders' : '+avg',
+      'turnover': turnover,
+      'turnoverChange': _tableCount > 0 ? '+$_tableCount tables' : 'N/A',
+    };
   }
 
   Map<String, String> _getChartData() {
-    switch (_selectedTimeFrame) {
-      case 'Today':
-        return {
-          'totalRevenue': 3245.toCurrencyInt(),
-          'change': '+5%',
-        };
-      case 'Last 7 Days':
-        return {
-          'totalRevenue': 12450.toCurrencyInt(),
-          'change': '+12%',
-        };
-      case 'Last 30 Days':
-        return {
-          'totalRevenue': 54780.toCurrencyInt(),
-          'change': '+18%',
-        };
-      case 'This Month':
-        return {
-          'totalRevenue': 48920.toCurrencyInt(),
-          'change': '+14%',
-        };
-      case 'Last 3 Months':
-        return {
-          'totalRevenue': 184350.toCurrencyInt(),
-          'change': '+28%',
-        };
-      default:
-        return {
-          'totalRevenue': 12450.toCurrencyInt(),
-          'change': '+12%',
-        };
-    }
+    final totalRevenue = _reportOrders.fold<double>(
+      0.0,
+      (sum, row) => sum + _asDouble(row['orderTotalInclTax']),
+    );
+    final paidCount =
+        _reportOrders.where((r) => r['isPaid'] == 1 || r['isPaid'] == true).length;
+    return {
+      'totalRevenue': totalRevenue.round().toCurrencyInt(),
+      'change': '+$paidCount paid',
+    };
   }
 
   List<FlSpot> _getRevenueSpots() {
-    switch (_revenueViewType) {
-      case 'Daily':
-        return const [
-          FlSpot(0, 3500),
-          FlSpot(1, 2800),
-          FlSpot(2, 1200),
-          FlSpot(3, 9200),
-          FlSpot(4, 1800),
-          FlSpot(5, 700),
-          FlSpot(6, 4200),
-        ];
-      case 'Weekly':
-        return const [
-          FlSpot(0, 15000),
-          FlSpot(1, 18500),
-          FlSpot(2, 12300),
-          FlSpot(3, 22100),
-        ];
-      case 'Monthly':
-        return const [
-          FlSpot(0, 45000),
-          FlSpot(1, 52000),
-          FlSpot(2, 48000),
-          FlSpot(3, 58000),
-          FlSpot(4, 51000),
-          FlSpot(5, 54000),
-        ];
-      default:
-        return const [
-          FlSpot(0, 3500),
-          FlSpot(1, 2800),
-          FlSpot(2, 1200),
-          FlSpot(3, 9200),
-          FlSpot(4, 1800),
-          FlSpot(5, 700),
-          FlSpot(6, 4200),
-        ];
+    if (_revenueViewType == 'Weekly') {
+      final weeks = List<double>.filled(4, 0);
+      final now = DateTime.now();
+      for (final row in _reportOrders) {
+        final dt = _parseReportOrderDate(row);
+        if (dt == null) continue;
+        final weeksAgo = now.difference(dt).inDays ~/ 7;
+        final bucket = (3 - weeksAgo).clamp(0, 3);
+        weeks[bucket] += _asDouble(row['orderTotalInclTax']);
+      }
+      return List.generate(4, (i) => FlSpot(i.toDouble(), weeks[i]));
     }
+
+    if (_revenueViewType == 'Monthly') {
+      final months = List<double>.filled(6, 0);
+      final now = DateTime.now();
+      for (final row in _reportOrders) {
+        final dt = _parseReportOrderDate(row);
+        if (dt == null) continue;
+        final monthDiff = (now.year - dt.year) * 12 + (now.month - dt.month);
+        if (monthDiff >= 0 && monthDiff < 6) {
+          months[5 - monthDiff] += _asDouble(row['orderTotalInclTax']);
+        }
+      }
+      return List.generate(6, (i) => FlSpot(i.toDouble(), months[i]));
+    }
+
+    final sums = _weekdayRevenues();
+    return List.generate(7, (i) => FlSpot(i.toDouble(), sums[i]));
   }
 
   List<String> _getChartLabels() {
     switch (_revenueViewType) {
-      case 'Daily':
-        return ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
       case 'Weekly':
         return ['Week 1', 'Week 2', 'Week 3', 'Week 4'];
       case 'Monthly':
-        return ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'];
+        final now = DateTime.now();
+        return List.generate(6, (i) {
+          final m = DateTime(now.year, now.month - (5 - i), 1);
+          return DateFormat('MMM').format(m);
+        });
+      case 'Daily':
       default:
         return ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
     }
   }
 
   double _getMaxY() {
-    switch (_revenueViewType) {
-      case 'Daily':
-        return 10000;
-      case 'Weekly':
-        return 25000;
-      case 'Monthly':
-        return 60000;
-      default:
-        return 10000;
+    final spots = _getRevenueSpots();
+    double maxVal = 0;
+    for (final s in spots) {
+      if (s.y > maxVal) maxVal = s.y;
     }
+    if (maxVal <= 0) return 1000;
+    return ((maxVal * 1.25) / 100).ceil() * 100;
   }
 
   double _getChartInterval() {
-    switch (_revenueViewType) {
-      case 'Daily':
-        return 2000;
-      case 'Weekly':
-        return 5000;
-      case 'Monthly':
-        return 10000;
-      default:
-        return 2000;
-    }
+    final maxY = _getMaxY();
+    final step = maxY / 5;
+    return step > 0 ? step : 200;
   }
 
   Map<String, String> _getOrderStatsData() {
-    if (_selectedDayIndex >= 0) {
-      final dayData = [
-        {'dailyOrders': '45', 'change': '+8%'},
-        {'dailyOrders': '52', 'change': '+15%'},
-        {'dailyOrders': '38', 'change': '-2%'},
-        {'dailyOrders': '67', 'change': '+22%'},
-        {'dailyOrders': '41', 'change': '+5%'},
-        {'dailyOrders': '29', 'change': '-8%'},
-        {'dailyOrders': '48', 'change': '+12%'},
-      ];
-      return dayData[_selectedDayIndex];
+    final counts = _weekdayOrderCounts();
+    if (_selectedDayIndex >= 0 && _selectedDayIndex < counts.length) {
+      final dayCount = counts[_selectedDayIndex].round();
+      return {'dailyOrders': '$dayCount', 'change': '+day'};
     }
 
-    switch (_selectedTimeFrame) {
-      case 'Today':
-        return {'dailyOrders': '47', 'change': '+12%'};
-      case 'Last 7 Days':
-        return {'dailyOrders': '320', 'change': '-5%'};
-      case 'Last 30 Days':
-        return {'dailyOrders': '1,245', 'change': '+22%'};
-      case 'This Month':
-        return {'dailyOrders': '1,089', 'change': '+8%'};
-      case 'Last 3 Months':
-        return {'dailyOrders': '4,567', 'change': '+35%'};
-      default:
-        return {'dailyOrders': '320', 'change': '-5%'};
-    }
+    return {
+      'dailyOrders': '${_reportOrders.length}',
+      'change': '+${_reportOrders.length} total',
+    };
   }
 
   List<double> _getDayHeights() {
-    switch (_selectedTimeFrame) {
-      case 'Today':
-        return [85.0, 90.0, 75.0, 95.0, 80.0, 70.0, 88.0];
-      case 'Last 7 Days':
-        return [60.0, 80.0, 45.0, 95.0, 70.0, 55.0, 85.0];
-      case 'Last 30 Days':
-        return [75.0, 85.0, 65.0, 90.0, 80.0, 70.0, 88.0];
-      case 'This Month':
-        return [70.0, 85.0, 60.0, 88.0, 75.0, 65.0, 80.0];
-      case 'Last 3 Months':
-        return [80.0, 90.0, 70.0, 95.0, 85.0, 75.0, 90.0];
-      default:
-        return [60.0, 80.0, 45.0, 95.0, 70.0, 55.0, 85.0];
+    final counts = _weekdayOrderCounts();
+    final maxCount = counts.fold<double>(0, (m, v) => v > m ? v : m);
+    if (maxCount <= 0) {
+      return List<double>.filled(7, 12.0);
     }
+    return counts.map((c) => 12.0 + (c / maxCount) * 78.0).toList();
   }
 
   Map<String, dynamic> _getChannelData() {
-    switch (_selectedTimeFrame) {
-      case 'Today':
-        return {
-          'percentage': '95%',
-          'change': '+8%',
-          'dineIn': 95.0,
-          'phone': 3.0,
-          'takeaway': 2.0,
-        };
-      case 'Last 7 Days':
-        return {
-          'percentage': '100%',
-          'change': '+10%',
-          'dineIn': 85.0,
-          'phone': 8.0,
-          'takeaway': 7.0,
-        };
-      case 'Last 30 Days':
-        return {
-          'percentage': '98%',
-          'change': '+15%',
-          'dineIn': 78.0,
-          'phone': 12.0,
-          'takeaway': 10.0,
-        };
-      case 'This Month':
-        return {
-          'percentage': '97%',
-          'change': '+12%',
-          'dineIn': 82.0,
-          'phone': 10.0,
-          'takeaway': 8.0,
-        };
-      case 'Last 3 Months':
-        return {
-          'percentage': '99%',
-          'change': '+25%',
-          'dineIn': 75.0,
-          'phone': 15.0,
-          'takeaway': 10.0,
-        };
-      default:
-        return {
-          'percentage': '100%',
-          'change': '+10%',
-          'dineIn': 85.0,
-          'phone': 8.0,
-          'takeaway': 7.0,
-        };
+    if (_headOrders.isEmpty) {
+      return {
+        'percentage': '0%',
+        'change': '+0 orders',
+        'dineIn': 0.0,
+        'phone': 0.0,
+        'takeaway': 0.0,
+      };
     }
+
+    int dineIn = 0;
+    int phone = 0;
+    int takeaway = 0;
+    for (final row in _headOrders) {
+      final ct = (row['channelType'] ?? '').toString().trim().toLowerCase();
+      if (ct.contains('phone')) {
+        phone++;
+      } else if (ct == 'table' || ct.contains('dine') || ct.isEmpty) {
+        dineIn++;
+      } else {
+        takeaway++;
+      }
+    }
+    final total = dineIn + phone + takeaway;
+    if (total <= 0) {
+      return {
+        'percentage': '0%',
+        'change': '+0 orders',
+        'dineIn': 0.0,
+        'phone': 0.0,
+        'takeaway': 0.0,
+      };
+    }
+
+    return {
+      'percentage': '100%',
+      'change': '+$total orders',
+      'dineIn': (dineIn * 100.0) / total,
+      'phone': (phone * 100.0) / total,
+      'takeaway': (takeaway * 100.0) / total,
+    };
   }
 
   void _animateDataChange() {

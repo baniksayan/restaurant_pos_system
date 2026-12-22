@@ -4,6 +4,8 @@ import 'package:provider/provider.dart';
 import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/features/dashboard/providers/navigation_provider.dart';
 import 'package:restaurant_pos_system/features/auth/providers/auth_provider.dart';
+import 'package:restaurant_pos_system/features/auth/views/switch_role_screen.dart';
+import 'package:restaurant_pos_system/features/auth/widgets/switch_restaurant_dialog.dart';
 import '../providers/profile_provider.dart';
 import '../widgets/profile_header.dart';
 import '../widgets/printer_settings_dialog.dart';
@@ -114,12 +116,42 @@ class _ProfileViewState extends State<ProfileView> {
   }
 
   Widget _buildMenuSections() {
+    final authProvider = AuthProvider.maybeOf(context, listen: true);
+    final hasSwitchRole =
+        authProvider != null && authProvider.eligibleRoles.isNotEmpty;
+
     return Column(
       children: [
         // Restaurant Management Section
         _buildSimpleMenuSection(
           title: AppStrings.profile.restaurantManagement,
           items: [
+            if (hasSwitchRole)
+              _buildMenuItem(
+                icon: Icons.badge_outlined,
+                title: AppStrings.auth.switchRole,
+                subtitle: authProvider.switchRoleMenuSubtitle,
+                onTap: () async {
+                  await _triggerHapticFeedback();
+                  if (!mounted) return;
+                  await Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => const SwitchRoleScreen(),
+                    ),
+                  );
+                },
+              ),
+            _buildMenuItem(
+              icon: Icons.swap_horiz_rounded,
+              title: AppStrings.auth.switchRestaurant,
+              subtitle: AppStrings.auth.switchRestaurantSubtitle,
+              onTap: () async {
+                await _triggerHapticFeedback();
+                if (!mounted) return;
+                await SwitchRestaurantDialog.show(context);
+              },
+            ),
             _buildMenuItem(
               icon: Icons.store,
               title: AppStrings.profile.restaurantDetails,

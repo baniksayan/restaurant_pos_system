@@ -32,9 +32,15 @@ class LocationHeader extends StatelessWidget {
     final availableCount =
         tables.where((t) => t.status == TableStatus.available).length;
     final totalCount = tables.length;
-    final statsText = totalCount == 0
-        ? 'No tables'
-        : '$totalCount ${totalCount == 1 ? "table" : "tables"} • $availableCount free';
+    final channelLabel = tableProvider.selectedChannelDisplayName;
+    final statsText =
+        tableProvider.isSelectedChannelTable
+            ? (totalCount == 0
+                ? 'No tables'
+                : '$totalCount ${totalCount == 1 ? "table" : "tables"} • $availableCount free')
+            : (totalCount == 0
+                ? 'No $channelLabel channels'
+                : '$totalCount $channelLabel • $availableCount free');
 
     return Container(
       padding: const EdgeInsets.fromLTRB(18, 6, 16, 12),

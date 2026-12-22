@@ -11,8 +11,9 @@ class CreateOrderHeadRequestModel {
   String orderIdUI;
   int outletId;
   String custEmailId;
-  String custDob;
+  String? custDob;
   String customerIdUI;
+  int channelstatusId;
   String userId;
 
   CreateOrderHeadRequestModel({
@@ -28,12 +29,17 @@ class CreateOrderHeadRequestModel {
     this.orderIdUI = "00000000-0000-0000-0000-000000000000",
     required this.outletId,
     this.custEmailId = "",
-    this.custDob = "",
+    this.custDob,
     this.customerIdUI = "00000000-0000-0000-0000-000000000000",
+    this.channelstatusId = 0,
     required this.userId,
   });
 
   Map<String, dynamic> toJson() {
+    final normalizedDob =
+        (custDob != null && custDob!.trim().isNotEmpty)
+            ? custDob!.trim()
+            : null;
     return {
       "orderChannelId": orderChannelId,
       "waiterId": waiterId,
@@ -47,9 +53,9 @@ class CreateOrderHeadRequestModel {
       "orderIdUI": orderIdUI,
       "outletId": outletId,
       "custEmailId": custEmailId,
-      "custDob": custDob,
+      "custDob": normalizedDob,
       "customerIdUI": customerIdUI,
-      "userId": userId,
+      "channelstatusId": channelstatusId,
     };
   }
 }

@@ -12,15 +12,20 @@ class OrderDetailApiResponseModel {
   });
 
   OrderDetailApiResponseModel.fromJson(Map<String, dynamic> json) {
-    if (json['data'] != null) {
+    final rawData = json['data'];
+    if (rawData is List) {
       data = <OrderDetailData>[];
-      json['data'].forEach((v) {
-        data!.add(OrderDetailData.fromJson(v));
-      });
+      for (final v in rawData) {
+        if (v is Map<String, dynamic>) {
+          data!.add(OrderDetailData.fromJson(v));
+        } else if (v is Map) {
+          data!.add(OrderDetailData.fromJson(Map<String, dynamic>.from(v)));
+        }
+      }
     }
-    message = json['message'];
-    isSuccess = json['isSuccess'];
-    statusCode = json['statusCode'];
+    message = json['message']?.toString();
+    isSuccess = json['isSuccess'] is bool ? json['isSuccess'] as bool : null;
+    statusCode = (json['statusCode'] as num?)?.toInt();
   }
 }
 
@@ -144,6 +149,9 @@ class OrderDetailList {
   String? kotId;
   String? generatedBillNo;
   String? productId;
+  String? parentOrderDetailId;
+  String? lineType;
+  String? sizeName;
   String? imageThumbUrl;
   String? imageUrl;
 
@@ -169,9 +177,19 @@ class OrderDetailList {
     this.kotId,
     this.generatedBillNo,
     this.productId,
+    this.parentOrderDetailId,
+    this.lineType,
+    this.sizeName,
     this.imageThumbUrl,
     this.imageUrl,
   });
+
+  bool get isCancelled => orderStatusId == 6;
+
+  bool get isAddOnLine =>
+      (lineType != null && lineType!.trim().toLowerCase() != 'item') ||
+      (parentOrderDetailId != null &&
+          parentOrderDetailId!.trim().isNotEmpty);
 
   OrderDetailList.fromJson(Map<String, dynamic> json) {
     orderDetailId = json['orderDetailId'];
@@ -206,6 +224,9 @@ class OrderDetailList {
     kotId = json['kotId'];
     generatedBillNo = json['generatedBillNo'];
     productId = json['productId'];
+    parentOrderDetailId = json['parentOrderDetailId']?.toString();
+    lineType = json['lineType']?.toString();
+    sizeName = json['sizeName']?.toString();
     imageThumbUrl = json['imageThumbUrl'];
     imageUrl = json['imageUrl'];
   }

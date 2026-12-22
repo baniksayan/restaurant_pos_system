@@ -20,6 +20,8 @@ class CartFooter extends StatefulWidget {
   final VoidCallback? onOpenKotNoteDialog;
   final bool isBilled;
   final VoidCallback? onProceedToPayment;
+  final bool isKotNeeded;
+  final bool isSubmitting;
 
   const CartFooter({
     super.key,
@@ -34,6 +36,8 @@ class CartFooter extends StatefulWidget {
     this.onOpenKotNoteDialog,
     this.isBilled = false,
     this.onProceedToPayment,
+    this.isKotNeeded = true,
+    this.isSubmitting = false,
   });
 
   @override
@@ -303,14 +307,34 @@ class _CartFooterState extends State<CartFooter> {
         SizedBox(
           width: double.infinity,
           child: ElevatedButton.icon(
-            onPressed: () async {
-              await HapticHelper.triggerFeedback();
-              widget.onGenerateKOT();
-            },
-            icon: const Icon(Icons.print_rounded, size: 18),
-            label: const Text(
-              'Generate KOT',
-              style: TextStyle(
+            onPressed:
+                widget.isSubmitting
+                    ? null
+                    : () async {
+                      await HapticHelper.triggerFeedback();
+                      widget.onGenerateKOT();
+                    },
+            icon:
+                widget.isSubmitting
+                    ? const SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+                      ),
+                    )
+                    : Icon(
+                      widget.isKotNeeded
+                          ? Icons.print_rounded
+                          : Icons.check_circle_outline_rounded,
+                      size: 18,
+                    ),
+            label: Text(
+              widget.isSubmitting
+                  ? (widget.isKotNeeded ? 'Sending...' : 'Saving...')
+                  : (widget.isKotNeeded ? 'Generate KOT' : 'Save Order'),
+              style: const TextStyle(
                 fontSize: 14,
                 fontWeight: FontWeight.bold,
                 letterSpacing: 0.3,
@@ -483,14 +507,17 @@ class _CartFooterState extends State<CartFooter> {
       children: [
         Expanded(
           child: OutlinedButton.icon(
-            onPressed: () async {
-              await HapticHelper.triggerFeedback();
-              widget.onSendToKitchen();
-            },
+            onPressed:
+                widget.isSubmitting
+                    ? null
+                    : () async {
+                      await HapticHelper.triggerFeedback();
+                      widget.onSendToKitchen();
+                    },
             icon: const Icon(Icons.kitchen_rounded, size: 18),
-            label: const Text(
-              'Send to Kitchen',
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
+            label: Text(
+              widget.isKotNeeded ? 'Send to Kitchen' : 'Print KOT',
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.bold),
             ),
             style: OutlinedButton.styleFrom(
               padding: const EdgeInsets.symmetric(vertical: 10),
@@ -506,10 +533,13 @@ class _CartFooterState extends State<CartFooter> {
         const SizedBox(width: 10),
         Expanded(
           child: ElevatedButton.icon(
-            onPressed: () async {
-              await HapticHelper.triggerFeedback();
-              widget.onGenerateBill();
-            },
+            onPressed:
+                widget.isSubmitting
+                    ? null
+                    : () async {
+                      await HapticHelper.triggerFeedback();
+                      widget.onGenerateBill();
+                    },
             icon: const Icon(Icons.receipt_long_rounded, size: 18),
             label: const Text(
               'Generate Bill',

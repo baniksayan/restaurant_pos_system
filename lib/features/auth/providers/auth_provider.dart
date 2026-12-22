@@ -1,34 +1,169 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:restaurant_pos_system/core/constants/api_constants.dart';
+import 'package:restaurant_pos_system/core/constants/app_strings.dart';
+import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
+import 'package:restaurant_pos_system/core/navigation/app_navigator.dart';
+import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:restaurant_pos_system/data/models/auth_api_res_model.dart';
 import 'package:restaurant_pos_system/data/remote/api_service.dart';
-import 'package:restaurant_pos_system/features/dashboard/providers/dashboard_provider.dart';
-import 'package:restaurant_pos_system/features/dashboard/providers/table_provider.dart';
-import 'package:restaurant_pos_system/features/billing/providers/tax_provider.dart';
 import 'package:restaurant_pos_system/features/billing/providers/billing_provider.dart';
+import 'package:restaurant_pos_system/features/billing/providers/tax_provider.dart';
 import 'package:restaurant_pos_system/features/chef/providers/chef_provider.dart';
-import 'package:restaurant_pos_system/features/profile/providers/profile_provider.dart';
+import 'package:restaurant_pos_system/features/dashboard/providers/dashboard_provider.dart';
+import 'package:restaurant_pos_system/features/dashboard/providers/navigation_provider.dart';
+import 'package:restaurant_pos_system/features/dashboard/providers/table_provider.dart';
 import 'package:restaurant_pos_system/features/menu/providers/menu_provider.dart';
 import 'package:restaurant_pos_system/features/order_taking/providers/animated_cart_provider.dart';
 import 'package:restaurant_pos_system/features/order_taking/providers/order_provider.dart';
 import 'package:restaurant_pos_system/features/orders/providers/orders_management_provider.dart';
-import 'package:restaurant_pos_system/core/constants/app_strings.dart';
-import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
+import 'package:restaurant_pos_system/features/profile/providers/profile_provider.dart';
 
-class AuthProvider with ChangeNotifier {
+enum AppRole { chef, posOperator, waiter }
+
+extension AppRoleExt on AppRole {
+  String get storageKey {
+    switch (this) {
+      case AppRole.chef:
+        return 'chef';
+      case AppRole.posOperator:
+        return 'posoperator';
+      case AppRole.waiter:
+        return 'waiter';
+    }
+  }
+
+  String get displayName {
+    switch (this) {
+      case AppRole.chef:
+        return 'Chef';
+      case AppRole.posOperator:
+        return 'POS Operator';
+      case AppRole.waiter:
+        return 'Waiter';
+    }
+  }
+
+  String get subtitle {
+    switch (this) {
+      case AppRole.chef:
+        return 'Kitchen Display System (KDS)';
+      case AppRole.posOperator:
+        return 'Tables, Orders, Billing & Day-End';
+      case AppRole.waiter:
+        return 'Tables, Order Taking & Service';
+    }
+  }
+
+  bool get isChefInterface => this == AppRole.chef;
+
+  IconData get icon {
+    switch (this) {
+      case AppRole.chef:
+        return Icons.soup_kitchen_rounded;
+      case AppRole.posOperator:
+        return Icons.point_of_sale_rounded;
+      case AppRole.waiter:
+        return Icons.room_service_rounded;
+    }
+  }
+
+  /// Case-insensitive, whitespace-tolerant hybrid matcher aligned with both
+  /// the POS role list (`Chef`, `POSOperator`, `Operator`, `Waiter`) and PDF
+  /// Section 2 substring rules (role names containing `"chef"` or `"operator"`).
+  static AppRole? fromRoleName(String? rawRoleName) {
+    if (rawRoleName == null) return null;
+    final normalized =
+        rawRoleName.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '');
+    if (normalized.isEmpty) return null;
+
+    switch (normalized) {
+      case 'chef':
+        return AppRole.chef;
+      case 'posoperator':
+      case 'operator':
+        return AppRole.posOperator;
+      case 'waiter':
+        return AppRole.waiter;
+      default:
+        if (normalized.contains('chef')) {
+          return AppRole.chef;
+        }
+        if (normalized.contains('operator')) {
+          return AppRole.posOperator;
+        }
+        return null;
+    }
+  }
+
+  static AppRole? fromStorageKey(String? key) {
+    if (key == null) return null;
+    switch (key.trim().toLowerCase()) {
+      case 'chef':
+        return AppRole.chef;
+      case 'posoperator':
+        return AppRole.posOperator;
+      case 'waiter':
+        return AppRole.waiter;
+      default:
+        return null;
+    }
+  }
+}
+
+class EligibleRoleOption {
+  final AppRole role;
+  final Roles serverRole;
+
+  const EligibleRoleOption({
+    required this.role,
+    required this.serverRole,
+  });
+
+  String get displayLabel => role.displayName;
+  String get rawRoleName => serverRole.roleName ?? role.displayName;
+}
+
+enum LoginStep {
+  email,
+  chooseRestaurant,
+  password,
+  chooseRole,
+  chooseOutlet,
+}
+
+enum LoginOutcome {
+  authenticated,
+  chooseRole,
+  chooseOutlet,
+  accessDenied,
+  failed,
+}
+
+class AuthProvider with ChangeNotifier, WidgetsBindingObserver {
   bool _isAuthenticated = false;
+  bool _lifecycleObserverRegistered = false;
   String? _currentUser;
   String? _userRole;
+  AppRole? _activeAppRole;
+  String? _restaurantName;
   bool _isLoading = false;
-  bool _rememberMe = false;
+  bool _rememberMe = true;
   String? _errorMessage;
-  bool _shouldNavigateDirectlyToMenu = false;
-  String? _autoSelectedTableId;
-  String? _autoSelectedTableName;
+  bool _accessDenied = false;
+
+  LoginStep _loginStep = LoginStep.email;
+  String _pendingEmail = '';
+  List<RestaurantInfo> _availableRestaurants = [];
+  RestaurantInfo? _selectedRestaurant;
+  AuthApiResModel? _pendingLoginResponse;
+  List<EligibleRoleOption> _pendingEligibleRoles = [];
+  EligibleRoleOption? _pendingSelectedRole;
+  List<Location> _pendingOutlets = [];
+  bool _isForcingLogout = false;
+
   DashboardProvider? _dashboardProvider;
   MenuProvider? _menuProvider;
   TableProvider? _tableProvider;
@@ -40,85 +175,317 @@ class AuthProvider with ChangeNotifier {
   TaxProvider? _taxProvider;
   ProfileProvider? _profileProvider;
 
-  /// Set to true when the API login succeeds but the returned role list does
-  /// not contain either "operator" or "chef".  The login view watches this to
-  /// show a blocking access-denied dialog instead of a banner.
-  bool _accessDenied = false;
-
   // ─── Getters ──────────────────────────────────────────────────────────────
+  static AuthProvider? maybeOf(
+    BuildContext context, {
+    bool listen = false,
+  }) {
+    try {
+      return Provider.of<AuthProvider>(context, listen: listen);
+    } on ProviderNotFoundException {
+      return null;
+    }
+  }
+
   bool get isAuthenticated => _isAuthenticated;
   String? get currentUser => _currentUser;
   String? get userRole => _userRole;
-  bool get isLoading => _isLoading;
+  AppRole? get activeAppRole => _activeAppRole;
 
-  // New getters for login form
+  /// Eligible application roles (`Chef`, `POSOperator`/`Operator`, `Waiter`)
+  /// parsed from the preserved `Auth/Login` response. Ineligible roles such
+  /// as `Administrator` are always excluded, and backend roles are never
+  /// modified when switching.
+  List<EligibleRoleOption> get eligibleRoles {
+    final rawRoles =
+        HiveService.getAuthData()?.data?.roles ?? HiveService.getRoles();
+    return _evaluateRoles(rawRoles).eligibleRoles;
+  }
+
+  /// True when the signed-in user has more than one eligible viewing role.
+  bool get canSwitchRole => eligibleRoles.length > 1;
+
+  /// Menu subtitle describing the active role and switch availability.
+  String get switchRoleMenuSubtitle {
+    final activeLabel = _activeAppRole?.displayName ?? _userRole;
+    if (activeLabel == null || activeLabel.trim().isEmpty) {
+      return AppStrings.auth.switchRoleSubtitle;
+    }
+    return canSwitchRole
+        ? 'Active: $activeLabel • Tap to switch'
+        : 'Active: $activeLabel';
+  }
+  String? get restaurantName =>
+      _restaurantName ?? HiveService.getRestaurantName();
+  bool get isLoading => _isLoading;
   bool get rememberMe => _rememberMe;
   String? get errorMessage => _errorMessage;
-
-  /// True when the logged-in user's roles don't include operator or chef.
   bool get accessDenied => _accessDenied;
 
-  // New getters for direct menu navigation
-  bool get shouldNavigateDirectlyToMenu => _shouldNavigateDirectlyToMenu;
-  String? get autoSelectedTableId => _autoSelectedTableId;
-  String? get autoSelectedTableName => _autoSelectedTableName;
+  LoginStep get loginStep => _loginStep;
+  String get pendingEmail => _pendingEmail;
+  List<RestaurantInfo> get availableRestaurants =>
+      List.unmodifiable(_availableRestaurants);
+  RestaurantInfo? get selectedRestaurant => _selectedRestaurant;
+  List<EligibleRoleOption> get pendingEligibleRoles =>
+      List.unmodifiable(_pendingEligibleRoles);
+  EligibleRoleOption? get pendingSelectedRole => _pendingSelectedRole;
+  List<Location> get pendingOutlets => List.unmodifiable(_pendingOutlets);
+  bool get pendingIsChef =>
+      _pendingSelectedRole?.role.isChefInterface ?? false;
 
-  // ─── Mutators ─────────────────────────────────────────────────────────────
+  // Kept as safe compatibility stubs so legacy navigation guards do not break.
+  bool get shouldNavigateDirectlyToMenu => false;
+  String? get autoSelectedTableId => null;
+  String? get autoSelectedTableName => null;
+
+  /// Registers the forced-logout callback with [ApiService] and observes app
+  /// lifecycle transitions so expired tokens refresh proactively on resume.
+  void bindSessionCallbacks() {
+    ApiService.onForcedLogout = (String reason) async {
+      await handleForcedSignOut(reasonMessage: reason);
+    };
+    if (!_lifecycleObserverRegistered) {
+      WidgetsBinding.instance.addObserver(this);
+      _lifecycleObserverRegistered = true;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _isAuthenticated) {
+      unawaited(_refreshTokenOnResumeIfNeeded());
+    }
+  }
+
+  Future<void> _refreshTokenOnResumeIfNeeded() async {
+    final token = HiveService.getAuthToken();
+    final refresh = HiveService.getRefreshToken();
+    if (token.isEmpty || refresh.isEmpty) return;
+    if (!HiveService.isAccessTokenExpiredOrExpiringSoon()) return;
+
+    final outcome = await ApiService.refreshTokenOnce(failedWithToken: token);
+    if (outcome == RefreshOutcome.unauthorized) {
+      await handleForcedSignOut(
+        reasonMessage: AppStrings.auth.pleaseSignInAgain,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    if (_lifecycleObserverRegistered) {
+      WidgetsBinding.instance.removeObserver(this);
+      _lifecycleObserverRegistered = false;
+    }
+    super.dispose();
+  }
+
   void setRememberMe(bool value) {
     _rememberMe = value;
     notifyListeners();
   }
 
   void clearError() {
+    if (_errorMessage == null) return;
     _errorMessage = null;
     notifyListeners();
   }
 
-  /// Called by the view after the access-denied dialog has been dismissed.
   void clearAccessDenied() {
+    if (!_accessDenied) return;
     _accessDenied = false;
     notifyListeners();
   }
 
-  // Initialize and check for saved login state
+  void resetAutoNavigationFlags() {}
+
+  void goBackToEmail() {
+    _loginStep = LoginStep.email;
+    _availableRestaurants = [];
+    _selectedRestaurant = null;
+    _pendingLoginResponse = null;
+    _pendingEligibleRoles = [];
+    _pendingSelectedRole = null;
+    _pendingOutlets = [];
+    _errorMessage = null;
+    _accessDenied = false;
+    notifyListeners();
+  }
+
+  void goBackToRestaurantPicker() {
+    if (_availableRestaurants.isNotEmpty) {
+      _loginStep = LoginStep.chooseRestaurant;
+      _errorMessage = null;
+      notifyListeners();
+    } else {
+      goBackToEmail();
+    }
+  }
+
+  /// Stores the chosen restaurant on the provider without implicitly defaulting
+  /// to the first item in the list.
+  void setSelectedRestaurant(RestaurantInfo restaurant) {
+    _selectedRestaurant = restaurant;
+    _errorMessage = null;
+    notifyListeners();
+  }
+
+  void confirmRestaurantSelection() {
+    if (_selectedRestaurant == null) return;
+    _loginStep = LoginStep.password;
+    _errorMessage = null;
+    notifyListeners();
+  }
+
+  void selectRestaurant(RestaurantInfo restaurant) {
+    _selectedRestaurant = restaurant;
+    _loginStep = LoginStep.password;
+    _errorMessage = null;
+    notifyListeners();
+  }
+
+  void setSelectedRoleDraft(EligibleRoleOption option) {
+    _pendingSelectedRole = option;
+    _errorMessage = null;
+    notifyListeners();
+  }
+
+  /// Prepares the password screen after logging out for a restaurant switch.
+  void prepareRestaurantSwitch({
+    required String email,
+    required RestaurantInfo restaurant,
+  }) {
+    _pendingEmail = email.trim();
+    _availableRestaurants = [];
+    _selectedRestaurant = restaurant;
+    _pendingLoginResponse = null;
+    _pendingEligibleRoles = [];
+    _pendingSelectedRole = null;
+    _pendingOutlets = [];
+    _loginStep = LoginStep.password;
+    _errorMessage = null;
+    _accessDenied = false;
+    notifyListeners();
+  }
+
+  // ─── Startup Session Restore ──────────────────────────────────────────────
   Future<bool> checkAuthState() async {
     _isLoading = true;
     notifyListeners();
 
     try {
-      // Simulate splash screen delay
       await Future.delayed(const Duration(seconds: 2));
 
-      // Check if user was previously logged in (persisted state)
       final prefs = await SharedPreferences.getInstance();
       final savedUser = prefs.getString('current_user');
       final savedRole = prefs.getString('user_role');
       final rememberMe = prefs.getBool('remember_me') ?? false;
+
       final authToken = HiveService.getAuthToken();
+      final refreshToken = HiveService.getRefreshToken();
+      final authData = HiveService.getAuthData();
+      final locations = HiveService.getLocations();
 
-      // FIX: If we have saved credentials AND valid token, user is still logged in
-      if (rememberMe && savedUser != null && authToken.isNotEmpty) {
-        _isAuthenticated = true;
-        _currentUser = savedUser;
-        _userRole = savedRole ?? 'Manager';
-        _rememberMe = true;
-
-        if (kDebugMode) {
-          debugPrint('User restored from saved state: $savedUser');
+      // Require complete new-flow session data (including refreshToken).
+      if (!rememberMe ||
+          authToken.isEmpty ||
+          refreshToken.isEmpty ||
+          authData?.data == null ||
+          locations.isEmpty) {
+        if (authToken.isNotEmpty || HiveService.isChefLoggedIn()) {
+          await _clearStoredCredentials();
         }
-
+        _isAuthenticated = false;
         _isLoading = false;
         notifyListeners();
-        return true; // User is authenticated
+        return false;
       }
 
-      // No valid saved state, user needs to login
-      _isAuthenticated = false;
+      // Re-verify eligible roles from cached login data.
+      final roleEval = _evaluateRoles(authData!.data!.roles);
+      if (!roleEval.hasAccess) {
+        await _clearStoredCredentials();
+        _isAuthenticated = false;
+        _isLoading = false;
+        notifyListeners();
+        return false;
+      }
+
+      // Restore the user's chosen viewing role context if still valid.
+      final storedActiveRole = AppRoleExt.fromStorageKey(
+        HiveService.getActiveRole(),
+      );
+      EligibleRoleOption? resolvedOption;
+      if (storedActiveRole != null) {
+        resolvedOption = roleEval.eligibleRoles
+            .where((e) => e.role == storedActiveRole)
+            .firstOrNull;
+      }
+      if (resolvedOption == null && !roleEval.requiresRoleSelection) {
+        resolvedOption = roleEval.eligibleRoles.first;
+      }
+      if (resolvedOption == null) {
+        // Multi-role / mixed-role user had no active role persisted -> re-auth.
+        await _clearStoredCredentials();
+        _isAuthenticated = false;
+        _isLoading = false;
+        notifyListeners();
+        return false;
+      }
+
+      // Refresh proactively on startup if the access token has already expired.
+      if (HiveService.isAccessTokenExpiredOrExpiringSoon(
+        buffer: const Duration(seconds: 30),
+      )) {
+        final outcome = await ApiService.refreshTokenOnce(
+          failedWithToken: authToken,
+        );
+        if (outcome == RefreshOutcome.unauthorized) {
+          await _clearStoredCredentials();
+          _isAuthenticated = false;
+          _errorMessage = AppStrings.auth.pleaseSignInAgain;
+          _isLoading = false;
+          notifyListeners();
+          return false;
+        }
+      }
+
+      // Ensure an outlet is selected (defaulting to the first if missing).
+      final currentOutletId = HiveService.getOutletId();
+      final hasMatchingOutlet =
+          currentOutletId != null &&
+          locations.any((l) => l.locationId == currentOutletId);
+      if (!hasMatchingOutlet) {
+        final first = locations.first;
+        if (first.locationId != null && first.locationId! > 0) {
+          HiveService.setOutletId(first.locationId!);
+          await HiveService.setSelectedLocationId(first.locationId!);
+        }
+        if ((first.locationName ?? '').isNotEmpty) {
+          await HiveService.setSelectedLocationName(first.locationName!);
+        }
+      }
+
+      await HiveService.setChefSession(resolvedOption.role.isChefInterface);
+      await HiveService.saveActiveRole(resolvedOption.role.storageKey);
+
+      _isAuthenticated = true;
+      _activeAppRole = resolvedOption.role;
+      _currentUser =
+          savedUser ??
+          HiveService.getLoggedInEmail() ??
+          authData.data?.userDetails?.email;
+      _userRole = savedRole ?? resolvedOption.rawRoleName;
+      _restaurantName = HiveService.getRestaurantName();
+      _rememberMe = true;
       _isLoading = false;
       notifyListeners();
-      return false; // User needs to login
+      return true;
     } catch (e) {
-      debugPrint('Error checking auth state: $e');
+      if (kDebugMode) {
+        debugPrint('Error checking auth state: $e');
+      }
       _errorMessage = AppStrings.auth.authCheckError;
       _isAuthenticated = false;
       _isLoading = false;
@@ -127,532 +494,580 @@ class AuthProvider with ChangeNotifier {
     }
   }
 
-  // Update login to always save state for persistence
-  Future<bool> login(
+  // ─── Step 1: Lookup Restaurants ───────────────────────────────────────────
+  Future<bool> lookupRestaurants(String email) async {
+    final trimmed = email.trim();
+    _isLoading = true;
+    _errorMessage = null;
+    _accessDenied = false;
+    notifyListeners();
+
+    try {
+      final res = await ApiService.lookupRestaurants(email: trimmed);
+      if (!res.isSuccess || res.data?.data == null) {
+        _errorMessage = res.message;
+        _isLoading = false;
+        notifyListeners();
+        return false;
+      }
+
+      _pendingEmail = trimmed;
+      final lookup = res.data!.data!;
+      final hasMultipleRestaurants =
+          (lookup.chooseRestaurant || lookup.restaurants.length > 1) &&
+          lookup.restaurants.isNotEmpty;
+
+      if (hasMultipleRestaurants) {
+        _availableRestaurants = lookup.restaurants;
+        // Never pre-select the first restaurant; require explicit selection.
+        _selectedRestaurant = null;
+        _loginStep = LoginStep.chooseRestaurant;
+      } else {
+        _availableRestaurants = [];
+        _selectedRestaurant =
+            lookup.restaurants.length == 1 ? lookup.restaurants.first : null;
+        _loginStep = LoginStep.password;
+      }
+
+      _isLoading = false;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[AuthProvider] lookupRestaurants error: $e');
+      }
+      _errorMessage = AppStrings.auth.somethingWentWrong;
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  // ─── Step 2: Login with Password (+ selected siteId) ──────────────────────
+  Future<LoginOutcome> submitPassword(
     BuildContext context,
-    String username,
-    String password, {
-    bool rememberMe = true, // Default to true for development
-  }) async {
+    String password,
+  ) async {
+    _isLoading = true;
+    _errorMessage = null;
+    _accessDenied = false;
+    notifyListeners();
+
+    try {
+      final selectedSiteId = _selectedRestaurant?.siteId;
+      final res = await ApiService.login(
+        email: _pendingEmail,
+        password: password,
+        siteId: selectedSiteId,
+      );
+
+      if (!res.isSuccess || res.data?.data == null) {
+        _errorMessage = res.message;
+        _isLoading = false;
+        notifyListeners();
+        return LoginOutcome.failed;
+      }
+
+      final model = res.data!;
+      final data = model.data!;
+
+      // 1. Role check (Chef, POSOperator, Operator, Waiter; + contains chef/operator).
+      final roleEval = _evaluateRoles(data.roles);
+      if (!roleEval.hasAccess) {
+        _isAuthenticated = false;
+        _accessDenied = true;
+        _errorMessage = null;
+        _isLoading = false;
+        notifyListeners();
+        return LoginOutcome.accessDenied;
+      }
+
+      // 2. Location check (empty location means user has no outlet).
+      final locations = data.location ?? [];
+      if (locations.isEmpty) {
+        _isAuthenticated = false;
+        _errorMessage = AppStrings.auth.noOutletAssigned;
+        _isLoading = false;
+        notifyListeners();
+        return LoginOutcome.failed;
+      }
+
+      // 3. Multiple eligible roles or mixed eligible+ineligible roles -> show
+      //    Role Selection screen showing ONLY eligible roles.
+      if (roleEval.requiresRoleSelection) {
+        _pendingLoginResponse = model;
+        _pendingEligibleRoles = roleEval.eligibleRoles;
+        _pendingSelectedRole = null;
+        _pendingOutlets = locations;
+        _loginStep = LoginStep.chooseRole;
+        _isLoading = false;
+        notifyListeners();
+        return LoginOutcome.chooseRole;
+      }
+
+      final singleRole = roleEval.eligibleRoles.first;
+
+      // 4. Outlet picker when user has more than one outlet.
+      if (locations.length > 1) {
+        _pendingLoginResponse = model;
+        _pendingEligibleRoles = roleEval.eligibleRoles;
+        _pendingSelectedRole = singleRole;
+        _pendingOutlets = locations;
+        _loginStep = LoginStep.chooseOutlet;
+        _isLoading = false;
+        notifyListeners();
+        return LoginOutcome.chooseOutlet;
+      }
+
+      // 5. Single eligible role + single outlet: store and enter immediately.
+      await _completeAuthenticatedSession(
+        context: context.mounted ? context : null,
+        model: model,
+        chosenRole: singleRole,
+        chosenOutlet: locations.first,
+      );
+
+      _isLoading = false;
+      notifyListeners();
+      return LoginOutcome.authenticated;
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[AuthProvider] submitPassword error: $e');
+      }
+      _errorMessage = AppStrings.auth.couldNotSignIn;
+      _isLoading = false;
+      notifyListeners();
+      return LoginOutcome.failed;
+    }
+  }
+
+  // ─── Step 2b: Complete Role Selection (Active Viewing Context) ────────────
+  Future<LoginOutcome> completeRoleSelection(
+    BuildContext context,
+    EligibleRoleOption chosenRole,
+  ) async {
+    final model = _pendingLoginResponse;
+    if (model == null) return LoginOutcome.failed;
+
+    _pendingSelectedRole = chosenRole;
+    _errorMessage = null;
+
+    if (_pendingOutlets.length > 1) {
+      _loginStep = LoginStep.chooseOutlet;
+      notifyListeners();
+      return LoginOutcome.chooseOutlet;
+    }
+
+    if (_pendingOutlets.isEmpty) {
+      _errorMessage = AppStrings.auth.noOutletAssigned;
+      notifyListeners();
+      return LoginOutcome.failed;
+    }
+
+    _isLoading = true;
+    notifyListeners();
+
+    try {
+      await _completeAuthenticatedSession(
+        context: context.mounted ? context : null,
+        model: model,
+        chosenRole: chosenRole,
+        chosenOutlet: _pendingOutlets.first,
+      );
+      _isLoading = false;
+      notifyListeners();
+      return LoginOutcome.authenticated;
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[AuthProvider] completeRoleSelection error: $e');
+      }
+      _errorMessage = AppStrings.auth.couldNotSignIn;
+      _isLoading = false;
+      notifyListeners();
+      return LoginOutcome.failed;
+    }
+  }
+
+  // ─── Step 3: Complete Outlet Picker ───────────────────────────────────────
+  Future<bool> completeOutletSelection(
+    BuildContext context,
+    Location outlet,
+  ) async {
+    final model = _pendingLoginResponse;
+    final chosenRole = _pendingSelectedRole;
+    if (model == null || chosenRole == null) return false;
+
     _isLoading = true;
     _errorMessage = null;
     notifyListeners();
 
     try {
-      // Use your existing API call structure
-      final body = {
-        "userId": username,
-        "password": password,
-        "companyCode": "",
-        "connectionString": "",
-        "url": "",
-      };
-
-      if (kDebugMode) {
-        debugPrint('Request Body: $body');
-      }
-
-      final response = await ApiService.apiRequestHttpRawBody(
-        ApiConstants.auth,
-        body,
-        method: 'POST',
+      await _completeAuthenticatedSession(
+        context: context.mounted ? context : null,
+        model: model,
+        chosenRole: chosenRole,
+        chosenOutlet: outlet,
       );
-
-      if (response == null) {
-        _errorMessage = AppStrings.auth.noServerResponse;
-        _isLoading = false;
-        notifyListeners();
-        return false;
-      }
-
-      // Safe casting to handle both Map<dynamic, dynamic> and Map<String, dynamic>
-      final Map<String, dynamic> safeResponse = Map<String, dynamic>.from(
-        response,
-      );
-      final model = AuthApiResModel.fromJson(safeResponse);
-
-      if (kDebugMode) {
-        debugPrint('Auth API Response: $safeResponse');
-        debugPrint('Model isSuccess: ${model.isSuccess}');
-        debugPrint('Model message: ${model.message}');
-        debugPrint('Status Code: ${model.statusCode}');
-      }
-
-      if (model.isSuccess == true && model.data != null) {
-        // Save token to hive
-        await HiveService.saveAuthToken(model.data?.posToken ?? '');
-
-        debugPrint('Saved Token: [PRESENT]');
-        final userId = model.data?.userDetails?.userId ?? '';
-        HiveService.setUserId(userId);
-        HiveService.setWaiterId(userId);
-
-        // Extract and save outlet ID from locationId dynamically
-        debugPrint('=== OUTLET ID PROCESSING ===');
-        final locations = model.data?.location ?? [];
-        debugPrint(
-          'Full API Response Locations: ${locations.map((e) => e.toJson()).toList()}',
-        );
-
-        if (locations.isNotEmpty) {
-          await HiveService.saveLocations(locations);
-        }
-
-        final savedLocationName = HiveService.getSelectedLocationName();
-        final matchedSaved = (savedLocationName != null && savedLocationName.isNotEmpty)
-            ? locations.where((l) => l.locationName == savedLocationName).firstOrNull
-            : null;
-        final activeLocation =
-            matchedSaved ?? (locations.isNotEmpty ? locations.first : null);
-        final locationId = activeLocation?.locationId;
-        final locationName = activeLocation?.locationName;
-        debugPrint(
-          'Resolved active locationId from API: $locationId (name: $locationName)',
-        );
-
-        if (locationId != null && locationId > 0) {
-          HiveService.setOutletId(locationId);
-          await HiveService.setSelectedLocationId(locationId);
-        }
-        if (locationName != null && locationName.isNotEmpty) {
-          await HiveService.setSelectedLocationName(locationName);
-        }
-
-        final savedOutletId = HiveService.getOutletId();
-        debugPrint('Final outlet ID saved to Hive: $savedOutletId');
-        debugPrint('=== OUTLET ID PROCESSING END ===');
-
-        // Save auth data to hive
-        await HiveService.saveAuthData(model);
-
-        _isAuthenticated = true;
-        _currentUser = username;
-        // Determine user role from API response. If any roleName contains "chef",
-        // enable Chef session and set role to Chef; otherwise treat as Waiter/first role.
-        String resolvedRole = 'Waiter';
-        bool isChef = false;
-        bool isOperator = false;
-        final roles = model.data?.roles;
-        if (roles != null && roles.isNotEmpty) {
-          for (final r in roles) {
-            final rn = (r.roleName ?? '').toLowerCase();
-            if (rn.contains('chef')) {
-              isChef = true;
-              resolvedRole = r.roleName ?? 'Chef';
-              break;
-            }
-            if (rn.contains('operator')) {
-              isOperator = true;
-              resolvedRole = r.roleName ?? 'Operator';
-            }
-          }
-          if (!isChef && !isOperator) {
-            resolvedRole = roles.first.roleName ?? 'Waiter';
-          }
-        }
-
-        // ── Role guard ───────────────────────────────────────────────────────
-        // Only "Operator" and "Chef" roles may access this application.
-        // If the user's role list contains neither, block the login entirely.
-        final hasAccess = isChef || isOperator;
-        if (!hasAccess) {
-          if (kDebugMode) {
-            debugPrint(
-              '[AuthProvider] Access denied — roles returned: '
-              '${roles?.map((r) => r.roleName).toList()}',
-            );
-          }
-          _isAuthenticated = false;
-          _accessDenied = true;
-          _isLoading = false;
-          notifyListeners();
-          return false;
-        }
-        // ────────────────────────────────────────────────────────────────────
-
-        _userRole = resolvedRole;
-
-        // Persist chef session flag in Hive
-        await HiveService.setChefSession(isChef);
-        _rememberMe = rememberMe;
-
-        // Check if companySiteUrl is "Menu" for direct menu navigation
-        final companySiteUrl = model.data?.userDetails?.companySiteUrl;
-        if (companySiteUrl != null && companySiteUrl.isNotEmpty) {
-          // Store companySiteUrl in Hive
-          HiveService.setCompanySiteUrl(companySiteUrl);
-          if (kDebugMode) {
-            debugPrint('Stored companySiteUrl in Hive: $companySiteUrl');
-          }
-
-          if (companySiteUrl.toLowerCase() == 'menu') {
-            if (kDebugMode) {
-              debugPrint(
-                'companySiteUrl is "Menu" - preparing for direct menu navigation',
-              );
-            }
-
-            // Fetch tables and auto-select the first available one
-            if (context.mounted) {
-              await _setupAutoTableSelection(context);
-            }
-          } else {
-            _shouldNavigateDirectlyToMenu = false;
-            _autoSelectedTableId = null;
-            _autoSelectedTableName = null;
-          }
-        } else {
-          _shouldNavigateDirectlyToMenu = false;
-          _autoSelectedTableId = null;
-          _autoSelectedTableName = null;
-        }
-
-        // ALWAYS save login state for persistence during development
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setString('current_user', username);
-        await prefs.setString('user_role', _userRole ?? 'Manager');
-        await prefs.setBool('remember_me', true); // Always true for persistence
-
-        if (kDebugMode) {
-          debugPrint('User logged in and state persisted: $username');
-        }
-
-        // **NEW: Initialize data providers after successful login**
-        if (context.mounted) {
-          await _initializeDataProviders(context);
-        }
-
-        _isLoading = false;
-        notifyListeners();
-        return true;
-      } else {
-        // Handle different error scenarios
-        final msg = model.message?.trim().toLowerCase() ?? '';
-        final isNoData = msg == 'no data' ||
-            msg == 'nodata' ||
-            msg == 'no records found' ||
-            msg == 'invalid credentials';
-        final isInvalidCreds =
-            model.statusCode == 401 || model.statusCode == 403 || isNoData;
-
-        if (model.statusCode == 500) {
-          _errorMessage = AppStrings.auth.serverError;
-        } else if (isInvalidCreds) {
-          _errorMessage = AppStrings.auth.invalidCredentials;
-        } else if (model.message != null && model.message!.isNotEmpty) {
-          _errorMessage = model.message!;
-        } else {
-          _errorMessage = AppStrings.auth.loginFailedCredentials;
-        }
-
-        if (kDebugMode) {
-          debugPrint('Login failed: ${model.message}');
-          debugPrint('Status Code: ${model.statusCode}');
-        }
-
-        _isLoading = false;
-        notifyListeners();
-        return false;
-      }
-    } catch (e, stackTrace) {
-      // More user-friendly error messages
-      if (e.toString().contains(
-        'type \'_Map<dynamic, dynamic>\' is not a subtype',
-      )) {
-        _errorMessage = AppStrings.auth.serverResponseError;
-      } else if (e.toString().contains('SocketException') ||
-          e.toString().contains('NetworkImageLoadException')) {
-        _errorMessage = AppStrings.auth.noInternet;
-      } else if (e.toString().contains('TimeoutException')) {
-        _errorMessage = AppStrings.auth.connectionTimeout;
-      } else {
-        _errorMessage = AppStrings.auth.loginFailed;
-      }
-
       _isLoading = false;
       notifyListeners();
-
+      return true;
+    } catch (e) {
       if (kDebugMode) {
-        debugPrint('Error in login: $e');
-        debugPrint('Stack trace: $stackTrace');
+        debugPrint('[AuthProvider] completeOutletSelection error: $e');
       }
-
+      _errorMessage = AppStrings.auth.couldNotSignIn;
+      _isLoading = false;
+      notifyListeners();
       return false;
     }
   }
 
-  // **NEW: Public method to setup automatic table selection for direct menu navigation**
-  Future<void> setupAutoTableSelection(BuildContext context) async {
-    await _setupAutoTableSelection(context);
-  }
-
-  // **NEW: Private method to setup automatic table selection for direct menu navigation**
-  Future<void> _setupAutoTableSelection(BuildContext context) async {
-    try {
-      if (kDebugMode) {
-        debugPrint(
-          'Setting up auto table selection for direct menu navigation',
-        );
-      }
-
-      // Get the table provider to fetch tables
-      final tableProvider = Provider.of<TableProvider>(context, listen: false);
-
-      // Ensure tables are loaded
-      await tableProvider.fetchTables();
-
-      // Find the first available table
-      final tables = tableProvider.tables;
-      if (tables.isNotEmpty) {
-        // Find first available table, or if none available, use the first table
-        final availableTable = tables.firstWhere(
-          (table) => table.status.toString().contains('available'),
-          orElse: () => tables.first,
-        );
-
-        _shouldNavigateDirectlyToMenu = true;
-        _autoSelectedTableId = availableTable.id;
-        _autoSelectedTableName = availableTable.name;
-
-        if (kDebugMode) {
-          debugPrint(
-            'Auto-selected table: ${availableTable.name} (${availableTable.id})',
-          );
-        }
-
-        // **ENHANCED: Automatically create order for the selected table**
-        // This ensures orderId is ready for KOT generation without showing table UI
-        if (kDebugMode) {
-          debugPrint(
-            'companySiteUrl="Menu" - Creating background order for table ${availableTable.name}',
-          );
-        }
-
-        final orderCreated = await tableProvider.createOrderForTable(
-          availableTable.id,
-          availableTable.name,
-        );
-
-        if (orderCreated) {
-          if (kDebugMode) {
-            debugPrint(
-              '✅ Background order created successfully for direct menu access',
-            );
-            debugPrint('OrderId ready: ${tableProvider.currentOrderId}');
-          }
-        } else {
-          if (kDebugMode) {
-            debugPrint(
-              '❌ Failed to create background order - menu may not work properly',
-            );
-          }
-          // Don't fail login, but warn that KOT generation might not work
-        }
-      } else {
-        if (kDebugMode) {
-          debugPrint('No tables available for auto-selection');
-        }
-        _shouldNavigateDirectlyToMenu = false;
-        _autoSelectedTableId = null;
-        _autoSelectedTableName = null;
-      }
-    } catch (e) {
-      if (kDebugMode) {
-        debugPrint('Error setting up auto table selection: $e');
-      }
-      _shouldNavigateDirectlyToMenu = false;
-      _autoSelectedTableId = null;
-      _autoSelectedTableName = null;
-    }
-  }
-
-  // Method to reset auto navigation flags
-  void resetAutoNavigationFlags() {
-    _shouldNavigateDirectlyToMenu = false;
-    _autoSelectedTableId = null;
-    _autoSelectedTableName = null;
-    notifyListeners();
-  }
-
-  // **NEW: Private method to initialize data providers after authentication**
-  // **NEW: Private method to initialize data providers after authentication**
-  Future<void> _initializeDataProviders(BuildContext context) async {
-    try {
-      if (kDebugMode) {
-        debugPrint('Initializing authenticated data providers...');
-      }
-
-      // Get providers from context
-      final tableProvider = Provider.of<TableProvider>(context, listen: false);
-      final taxProvider = Provider.of<TaxProvider>(context, listen: false);
-      _dashboardProvider = Provider.of<DashboardProvider>(context, listen: false);
-      _dashboardProvider?.loadLocationsFromHive();
-      _menuProvider = Provider.of<MenuProvider>(context, listen: false);
-      _tableProvider = Provider.of<TableProvider>(context, listen: false);
-      _animatedCartProvider = Provider.of<AnimatedCartProvider>(context, listen: false);
-      _orderProvider = Provider.of<OrderProvider>(context, listen: false);
-      _billingProvider = Provider.of<BillingProvider>(context, listen: false);
-      _ordersManagementProvider = Provider.of<OrdersManagementProvider>(context, listen: false);
-      _chefProvider = Provider.of<ChefProvider>(context, listen: false);
-      _chefProvider?.loadLocationsFromHive();
-      _taxProvider = Provider.of<TaxProvider>(context, listen: false);
-      _profileProvider = Provider.of<ProfileProvider>(context, listen: false);
-      final outletId = HiveService.getOutletId() ?? 0;
-
-      // Initialize TableProvider
-      await tableProvider.fetchTables().catchError((error) {
-        debugPrint('Failed to load tables: $error');
-      });
-
-      // Initialize TaxProvider - load from Hive or fetch from API
-      await taxProvider.initializeTaxData().catchError((error) {
-        debugPrint('Failed to load tax data: $error');
-        return; // Continue even if tax data fails
-      });
-
-      // Give a small delay and try again if no tax data was loaded
-      if (!taxProvider.hasTaxData) {
-        debugPrint(
-          '⚠️ No tax data after first attempt, trying again in 1 second...',
-        );
-        await Future.delayed(const Duration(seconds: 1));
-        await taxProvider.refreshTaxData().catchError((error) {
-          debugPrint('Second attempt to load tax data failed: $error');
-          return;
-        });
-      }
-
-      // Company profile (name/address/GST/currency) — fetched once here and
-      // cached; every screen reads CurrencyConstants.symbol rather than
-      // re-fetching. Failure just leaves the fallback '$' in place, same as
-      // tax data above — a cosmetics fetch must never block login.
-      try {
-        final companyInfoResponse = await ApiService.getCompanyInfo();
-        final companyInfo = companyInfoResponse?.data;
-        if (companyInfoResponse?.isSuccess == true && companyInfo != null) {
-          HiveService.saveCompanyInfo(companyInfo.toJson());
-          CurrencyConstants.setSymbol(companyInfo.currencySymbol);
-          if (kDebugMode) {
-            debugPrint(
-              'Company info loaded: ${companyInfo.companyName}, '
-              'currency: ${companyInfo.currencySymbol.isNotEmpty ? companyInfo.currencySymbol : "(none returned)"}',
-            );
-          }
-        }
-      } catch (e) {
-        debugPrint('Failed to load company info: $e');
-      }
-
-      // Load menu for the newly logged-in company in the background.
-      // Not awaited — menu loads while the user is already on the dashboard.
-      // MenuView skips its own load when items are already present.
-      if (outletId > 0) {
-        _menuProvider!.loadMenuData(outletId: outletId).catchError((e) {
-          debugPrint('Failed to load menu data: $e');
-          return;
-        });
-      }
-
-      if (kDebugMode) {
-        debugPrint('Post-login data loaded successfully');
-        debugPrint(
-          'Tax data status: ${taxProvider.hasTaxData ? "Loaded" : "Using defaults"}',
-        );
-        if (taxProvider.hasTaxData) {
-          debugPrint(
-            'CGST: ${taxProvider.cgstPercentage}%, SGST: ${taxProvider.sgstPercentage}%',
-          );
-        }
-      }
-    } catch (e) {
-      // Don't throw error, just log it
-      if (kDebugMode) {
-        debugPrint('Error loading post-login data: $e');
+  /// Switches the signed-in user's active client viewing role cleanly without
+  /// re-authenticating or mutating server-side role assignments.
+  Future<bool> switchActiveRole(
+    BuildContext context,
+    EligibleRoleOption chosenRole,
+  ) async {
+    final allowed = eligibleRoles;
+    EligibleRoleOption? matched;
+    for (final option in allowed) {
+      if (option.role == chosenRole.role) {
+        matched = option;
+        break;
       }
     }
-  }
-
-  // ONLY clear auth state on manual logout - Updated method
-  Future<void> logout() async {
-    try {
-      _isLoading = true;
+    if (matched == null) {
+      _errorMessage = AppStrings.auth.accessDeniedSubtitle;
       notifyListeners();
+      return false;
+    }
 
-      // Clear stored credentials from all sources
-      await _clearStoredCredentials();
+    if (_activeAppRole == matched.role && _isAuthenticated) {
+      return true;
+    }
 
-      // Clear user cache and data
-      await _clearUserCache();
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
 
-      // Clear in-memory provider state so a new login with different
-      // credentials doesn't see the previous company's data.
-      _clearProviderState();
+    try {
+      final isChef = matched.role.isChefInterface;
+      await HiveService.setChefSession(isChef);
+      await HiveService.saveActiveRole(matched.role.storageKey);
 
-      // Reset user state
-      _isAuthenticated = false;
-      _currentUser = null;
-      _userRole = null;
-      _rememberMe = false;
-      _errorMessage = null;
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString('user_role', matched.rawRoleName);
 
-      // Small delay for better UX
-      await Future.delayed(const Duration(milliseconds: 500));
+      _activeAppRole = matched.role;
+      _userRole = matched.rawRoleName;
 
-      if (kDebugMode) {
-        debugPrint('User manually logged out - state cleared');
+      if (context.mounted) {
+        _captureProviders(context);
+        final locations = HiveService.getAuthData()?.data?.location ?? [];
+        if (isChef) {
+          _tableProvider?.stopPolling();
+          await _chefProvider?.updateLocationsFromApi(locations);
+          try {
+            _dashboardProvider?.updateLocationsFromApi(locations);
+          } catch (_) {}
+          _chefProvider?.loadFromHive(autoFetch: true);
+        } else {
+          _chefProvider?.stopPolling();
+          _dashboardProvider?.updateLocationsFromApi(locations);
+          try {
+            Provider.of<NavigationProvider>(
+              context,
+              listen: false,
+            ).navigateToTables();
+          } catch (_) {}
+          await _initializeDataProviders(context);
+        }
       }
+
+      return true;
     } catch (e) {
-      debugPrint('Error during logout: $e');
-      throw Exception('Logout failed: ${e.toString()}');
+      if (kDebugMode) {
+        debugPrint('[AuthProvider] switchActiveRole error: $e');
+      }
+      _errorMessage = AppStrings.auth.couldNotSignIn;
+      return false;
     } finally {
       _isLoading = false;
       notifyListeners();
     }
   }
 
-  // Private method to clear stored credentials
+  Future<void> _completeAuthenticatedSession({
+    required BuildContext? context,
+    required AuthApiResModel model,
+    required EligibleRoleOption chosenRole,
+    required Location chosenOutlet,
+  }) async {
+    final data = model.data!;
+    final locations = data.location ?? [];
+    final userId = data.userDetails?.userId ?? '';
+    final isChef = chosenRole.role.isChefInterface;
+
+    // Preserves the full original server response (including original roles[])
+    // without modifying server-side role assignments or permissions.
+    await HiveService.saveAuthData(model);
+    if ((data.siteId ?? '').isEmpty &&
+        (_selectedRestaurant?.siteId ?? '').isNotEmpty) {
+      await HiveService.saveSiteId(_selectedRestaurant!.siteId);
+    }
+    await HiveService.saveLoggedInEmail(
+      data.userDetails?.email?.isNotEmpty == true
+          ? data.userDetails!.email!
+          : _pendingEmail,
+    );
+    HiveService.setUserId(userId);
+    HiveService.setWaiterId(userId);
+
+    if (chosenOutlet.locationId != null && chosenOutlet.locationId! > 0) {
+      HiveService.setOutletId(chosenOutlet.locationId!);
+      await HiveService.setSelectedLocationId(chosenOutlet.locationId!);
+    }
+    if ((chosenOutlet.locationName ?? '').isNotEmpty) {
+      await HiveService.setSelectedLocationName(chosenOutlet.locationName!);
+    }
+
+    await HiveService.setChefSession(isChef);
+    await HiveService.saveActiveRole(chosenRole.role.storageKey);
+
+    final prefs = await SharedPreferences.getInstance();
+    final userIdentifier =
+        data.userDetails?.email?.isNotEmpty == true
+            ? data.userDetails!.email!
+            : _pendingEmail;
+    await prefs.setString('current_user', userIdentifier);
+    await prefs.setString('user_role', chosenRole.rawRoleName);
+    await prefs.setBool('remember_me', true);
+
+    _isAuthenticated = true;
+    _activeAppRole = chosenRole.role;
+    _currentUser = userIdentifier;
+    _userRole = chosenRole.rawRoleName;
+    _restaurantName = data.restaurantName ?? _selectedRestaurant?.name;
+    _rememberMe = true;
+
+    // Clear temporary login wizard state
+    _pendingLoginResponse = null;
+    _pendingEligibleRoles = [];
+    _pendingSelectedRole = null;
+    _pendingOutlets = [];
+    _availableRestaurants = [];
+    _selectedRestaurant = null;
+    _pendingEmail = '';
+    _loginStep = LoginStep.email;
+
+    if (context != null && context.mounted) {
+      _captureProviders(context);
+      if (isChef) {
+        await _chefProvider?.updateLocationsFromApi(locations);
+        try {
+          _dashboardProvider?.updateLocationsFromApi(locations);
+        } catch (_) {}
+      } else {
+        _dashboardProvider?.updateLocationsFromApi(locations);
+        await _initializeDataProviders(context);
+      }
+    }
+  }
+
+  _RoleEvaluation _evaluateRoles(List<Roles>? rawRoles) {
+    final List<EligibleRoleOption> eligible = [];
+    final Set<AppRole> seen = {};
+    bool hasIneligibleRole = false;
+
+    if (rawRoles != null) {
+      for (final r in rawRoles) {
+        final rawName = r.roleName;
+        if (rawName == null || rawName.trim().isEmpty) continue;
+
+        final parsed = AppRoleExt.fromRoleName(rawName);
+        if (parsed != null) {
+          if (seen.add(parsed)) {
+            eligible.add(EligibleRoleOption(role: parsed, serverRole: r));
+          }
+        } else {
+          hasIneligibleRole = true;
+        }
+      }
+    }
+
+    return _RoleEvaluation(
+      eligibleRoles: eligible,
+      hasIneligibleRole: hasIneligibleRole,
+    );
+  }
+
+  void _captureProviders(BuildContext context) {
+    try {
+      _dashboardProvider = Provider.of<DashboardProvider>(
+        context,
+        listen: false,
+      );
+      _menuProvider = Provider.of<MenuProvider>(context, listen: false);
+      _tableProvider = Provider.of<TableProvider>(context, listen: false);
+      _animatedCartProvider = Provider.of<AnimatedCartProvider>(
+        context,
+        listen: false,
+      );
+      _orderProvider = Provider.of<OrderProvider>(context, listen: false);
+      _billingProvider = Provider.of<BillingProvider>(context, listen: false);
+      _ordersManagementProvider = Provider.of<OrdersManagementProvider>(
+        context,
+        listen: false,
+      );
+      _chefProvider = Provider.of<ChefProvider>(context, listen: false);
+      _taxProvider = Provider.of<TaxProvider>(context, listen: false);
+      _profileProvider = Provider.of<ProfileProvider>(context, listen: false);
+    } catch (_) {}
+  }
+
+  Future<void> _initializeDataProviders(BuildContext context) async {
+    try {
+      _captureProviders(context);
+      if (!context.mounted) return;
+      final outletId = HiveService.getOutletId() ?? 0;
+
+      await _tableProvider?.fetchTables().catchError((error) {
+        debugPrint('Failed to load tables: $error');
+      });
+
+      _tableProvider?.loadOrderChannelTypes().catchError((error) {
+        debugPrint('Failed to load order channel types: $error');
+      });
+
+      await _taxProvider?.initializeTaxData().catchError((error) {
+        debugPrint('Failed to load tax data: $error');
+      });
+
+      if (_taxProvider != null && !_taxProvider!.hasTaxData) {
+        await Future.delayed(const Duration(seconds: 1));
+        await _taxProvider!.refreshTaxData().catchError((error) {
+          debugPrint('Second attempt to load tax data failed: $error');
+        });
+      }
+
+      try {
+        final companyInfoResponse = await ApiService.getCompanyInfo();
+        final companyInfo = companyInfoResponse?.data;
+        if (companyInfoResponse?.isSuccess == true && companyInfo != null) {
+          HiveService.saveCompanyInfo(companyInfo.toJson());
+          CurrencyConstants.setSymbol(companyInfo.currencySymbol);
+        }
+      } catch (e) {
+        debugPrint('Failed to load company info: $e');
+      }
+
+      if (outletId > 0) {
+        _menuProvider?.loadMenuData(outletId: outletId).catchError((e) {
+          debugPrint('Failed to load menu data: $e');
+        });
+      }
+
+      _billingProvider?.loadPaymentModes().catchError((e) {
+        debugPrint('Failed to preload payment modes: $e');
+      });
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('Error loading post-login data: $e');
+      }
+    }
+  }
+
+  // ─── My Restaurants ───────────────────────────────────────────────────────
+  Future<ApiCallResult<MyRestaurantsResponse>> fetchMyRestaurants() {
+    return ApiService.myRestaurants();
+  }
+
+  // ─── Logout & Forced Session Termination ──────────────────────────────────
+  Future<void> logout() async {
+    try {
+      _isLoading = true;
+      notifyListeners();
+
+      final refreshToken = HiveService.getRefreshToken();
+      await ApiService.logout(refreshToken: refreshToken);
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('Error calling Auth/Logout (continuing local clear): $e');
+      }
+    } finally {
+      ApiService.clearTokenRefreshCache();
+      await _clearStoredCredentials();
+      _clearProviderState();
+      _resetLocalAuthState();
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> handleForcedSignOut({required String reasonMessage}) async {
+    if (_isForcingLogout) return;
+    _isForcingLogout = true;
+    try {
+      ApiService.clearTokenRefreshCache();
+      await _clearStoredCredentials();
+      _clearProviderState();
+      _resetLocalAuthState();
+      _errorMessage = reasonMessage;
+      notifyListeners();
+
+      final navState = AppNavigator.rootNavigatorKey.currentState;
+      if (navState != null) {
+        navState.pushNamedAndRemoveUntil('/login', (_) => false);
+      }
+    } finally {
+      _isForcingLogout = false;
+    }
+  }
+
+  Future<void> forceLogout() async {
+    await handleForcedSignOut(reasonMessage: AppStrings.auth.pleaseSignInAgain);
+  }
+
+  void _resetLocalAuthState() {
+    _isAuthenticated = false;
+    _currentUser = null;
+    _userRole = null;
+    _activeAppRole = null;
+    _restaurantName = null;
+    _rememberMe = true;
+    _errorMessage = null;
+    _accessDenied = false;
+    _loginStep = LoginStep.email;
+    _pendingEmail = '';
+    _availableRestaurants = [];
+    _selectedRestaurant = null;
+    _pendingLoginResponse = null;
+    _pendingEligibleRoles = [];
+    _pendingSelectedRole = null;
+    _pendingOutlets = [];
+  }
+
   Future<void> _clearStoredCredentials() async {
     try {
-      // Clear SharedPreferences
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove('current_user');
       await prefs.remove('user_role');
       await prefs.setBool('remember_me', false);
-
-      // Clear Hive storage (auth token, user data, locations, taxes, tables, orders, sync)
-      try {
-        await HiveService.clearAllUserData();
-      } catch (hiveError) {
-        if (kDebugMode) {
-          debugPrint('Error clearing Hive data: $hiveError');
-        }
-        // Don't throw error for Hive operations, continue with other cleanup
-      }
-
-      if (kDebugMode) {
-        debugPrint('Stored credentials cleared successfully');
-      }
     } catch (e) {
-      debugPrint('Error clearing stored credentials: $e');
-      throw Exception('Failed to clear stored credentials: ${e.toString()}');
+      if (kDebugMode) {
+        debugPrint('Error clearing SharedPreferences: $e');
+      }
     }
-  }
 
-  // Private method to clear user cache and temporary data
-  Future<void> _clearUserCache() async {
     try {
+      await HiveService.clearAllUserData();
+    } catch (hiveError) {
       if (kDebugMode) {
-        debugPrint('User cache cleared successfully');
+        debugPrint('Error clearing Hive data: $hiveError');
       }
-    } catch (e) {
-      debugPrint('Error clearing user cache: $e');
     }
   }
 
-  /// Resets all provider in-memory state that is company-specific.
-  /// Must be called without a BuildContext (logout may happen after the
-  /// widget tree is gone), so providers are accessed via their own reset
-  /// methods rather than Provider.of.
   void _clearProviderState() {
     _menuProvider?.clearMenuData();
     _tableProvider?.reset();
@@ -666,45 +1081,30 @@ class AuthProvider with ChangeNotifier {
     _profileProvider?.reset();
   }
 
-  // Method to check if logout is in progress
   bool get isLoggingOut => _isLoading && !_isAuthenticated;
 
-  // Method to update user profile
   void updateUserProfile(String name, String role) {
     _currentUser = name;
     _userRole = role;
     notifyListeners();
   }
+}
 
-  // Method to force logout (for emergency cases)
-  Future<void> forceLogout() async {
-    try {
-      // Immediately reset state
-      _isAuthenticated = false;
-      _currentUser = null;
-      _userRole = null;
-      _rememberMe = false;
-      _errorMessage = null;
-      _isLoading = false;
-      notifyListeners();
+class _RoleEvaluation {
+  final List<EligibleRoleOption> eligibleRoles;
+  final bool hasIneligibleRole;
 
-      // Clear credentials in background
-      unawaited(_clearStoredCredentials());
-      unawaited(_clearUserCache());
-      _clearProviderState();
+  const _RoleEvaluation({
+    required this.eligibleRoles,
+    required this.hasIneligibleRole,
+  });
 
-      if (kDebugMode) {
-        debugPrint('Force logout completed');
-      }
-    } catch (e) {
-      debugPrint('Error during force logout: $e');
-    }
-  }
+  bool get hasAccess => eligibleRoles.isNotEmpty;
 
-  // Helper method for unawaited futures
-  void unawaited(Future future) {
-    future.catchError((error) {
-      debugPrint('Unawaited future error: $error');
-    });
-  }
+  /// Shows the role selection screen when the user has multiple eligible roles
+  /// (Scenario E) OR mixed eligible and ineligible roles (Scenario F), so only
+  /// eligible roles are ever displayed as selectable options.
+  bool get requiresRoleSelection =>
+      eligibleRoles.length > 1 ||
+      (hasIneligibleRole && eligibleRoles.isNotEmpty);
 }

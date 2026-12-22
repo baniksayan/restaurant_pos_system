@@ -489,11 +489,28 @@ class _ReprintViewState extends State<ReprintView> {
     }
 
     try {
-      final kots = await ChefApi.fetchChefOrders(
-        statusIds: const [1, 2, 3, 4, 5],
-        fromDate: apiFrom,
-        toDate: apiTo,
-      );
+      final outletId = HiveService.getOutletId();
+      List<ChefOrder> kots = [];
+      final useGetAllKot =
+          outletId != null &&
+          outletId > 0 &&
+          (_kotsDateFilter == ServedDateFilter.today ||
+              _kotsDateFilter == ServedDateFilter.all);
+
+      if (useGetAllKot) {
+        final allKotRows = await ApiService.getAllKot(outletId: outletId);
+        if (allKotRows != null && allKotRows.isNotEmpty) {
+          kots = _mapGetAllKotRows(allKotRows);
+        }
+      }
+
+      if (kots.isEmpty) {
+        kots = await ChefApi.fetchChefOrders(
+          statusIds: const [1, 2, 3, 4, 5],
+          fromDate: apiFrom,
+          toDate: apiTo,
+        );
+      }
 
       if (!mounted) return;
       kots.sort((a, b) => b.orderTime.compareTo(a.orderTime));
@@ -617,6 +634,14 @@ class _ReprintViewState extends State<ReprintView> {
                   quantity: o.orderQty.round() > 0 ? o.orderQty.round() : 1,
                   tableId: '',
                   tableName: '',
+                  uom: o.uom.isNotEmpty ? o.uom : null,
+                  sizeName: o.sizeName,
+                  orderDetailId: o.orderDetailId,
+                  parentOrderDetailId: o.parentOrderDetailId,
+                  lineType:
+                      (o.lineType != null && o.lineType!.trim().isNotEmpty)
+                          ? o.lineType!.trim()
+                          : 'Item',
                 ),
               )
               .toList();
@@ -717,54 +742,234 @@ class _ReprintViewState extends State<ReprintView> {
     }
   }
 
+  List<ChefOrder> _mapGetAllKotRows(List<Map<String, dynamic>> rows) {
+    final List<ChefOrder> mapped = [];
+    for (final entry in rows) {
+      final hd =
+          entry['kotHd'] is Map
+              ? Map<String, dynamic>.from(entry['kotHd'] as Map)
+              : <String, dynamic>{};
+      final dtRaw = entry['kotDt'] is List ? entry['kotDt'] as List : const [];
+
+      final kotHeadId = (hd['kotId'] ?? '').toString().trim();
+      final kotNo = (hd['kotNo'] ?? '').toString().trim();
+      final statusName = (hd['statusName'] ?? '').toString().trim().toLowerCase();
+      final parsedTime =
+          DateTimeFormatter.parseDateTime(hd['kotTime']) ?? DateTime.now();
+
+      String orderIdentifier = '';
+      String generatedOrderNo = '';
+      String customerName = '';
+      final List<ChefOrderItem> items = [];
+
+      for (final rawLine in dtRaw) {
+        if (rawLine is! Map) continue;
+        final line = Map<String, dynamic>.from(rawLine);
+        if (orderIdentifier.isEmpty) {
+          orderIdentifier = (line['orderIdentifier'] ?? '').toString().trim();
+        }
+        if (generatedOrderNo.isEmpty) {
+          generatedOrderNo = (line['generatedOrderNo'] ?? '').toString().trim();
+        }
+        if (customerName.isEmpty) {
+          customerName = (line['customerName'] ?? '').toString().trim();
+        }
+        final qtyRaw = line['itemQty'];
+        final qty =
+            qtyRaw is num
+                ? qtyRaw.round()
+                : (double.tryParse(qtyRaw?.toString() ?? '')?.round() ?? 1);
+        items.add(
+          ChefOrderItem(
+            id: (line['kotId'] ?? kotHeadId).toString(),
+            name: (line['itemName'] ?? 'Item').toString(),
+            quantity: qty > 0 ? qty : 1,
+            price: 0.0,
+            specialInstructions:
+                (line['instruction'] ?? '').toString().trim().isNotEmpty
+                    ? line['instruction'].toString().trim()
+                    : null,
+            orderDetailId: line['orderDetailId']?.toString(),
+            parentOrderDetailId: line['parentOrderDetailId']?.toString(),
+            lineType: line['lineType']?.toString() ?? 'Item',
+          ),
+        );
+      }
+
+      if (kotHeadId.isEmpty && kotNo.isEmpty && items.isEmpty) continue;
+
+      ChefOrderStatus status = ChefOrderStatus.ready;
+      if (statusName.contains('new') || statusName.contains('pending')) {
+        status = ChefOrderStatus.pending;
+      } else if (statusName.contains('prepar') || statusName.contains('progress')) {
+        status = ChefOrderStatus.preparing;
+      } else if (statusName.contains('serv')) {
+        status = ChefOrderStatus.served;
+      } else if (statusName.contains('reject')) {
+        status = ChefOrderStatus.rejected;
+      }
+
+      final displayKotNo = kotNo.isNotEmpty ? kotNo : 'KOT';
+      final displayOrderNo =
+          generatedOrderNo.isNotEmpty ? generatedOrderNo : displayKotNo;
+      final displayTable =
+          orderIdentifier.isNotEmpty
+              ? orderIdentifier
+              : (customerName.isNotEmpty ? customerName : 'Order');
+
+      mapped.add(
+        ChefOrder(
+          id: kotHeadId.isNotEmpty ? kotHeadId : displayKotNo,
+          kotNo: displayKotNo,
+          kotHeadId: kotHeadId.isNotEmpty ? kotHeadId : null,
+          orderIdentifier: orderIdentifier.isNotEmpty ? orderIdentifier : null,
+          generatedOrderNo:
+              generatedOrderNo.isNotEmpty ? generatedOrderNo : null,
+          outletId: HiveService.getOutletId(),
+          orderNumber: displayOrderNo,
+          tableNumber: displayTable,
+          orderTime: parsedTime,
+          items: items,
+          status: status,
+        ),
+      );
+    }
+    return mapped;
+  }
+
   Future<void> _viewKot(ChefOrder kot) async {
     await HapticHelper.triggerFeedback();
     if (!mounted) return;
 
     setState(() => _openingKotId = kot.id);
     try {
-      final items =
-          kot.items
-              .map(
-                (i) => CartItem(
-                  id: i.id,
-                  name: i.name,
-                  price: i.price,
-                  quantity: i.quantity,
-                  tableId: '',
-                  tableName: kot.tableNumber,
-                  specialNotes: i.specialInstructions,
-                ),
-              )
-              .toList();
+      final targetKotId =
+          (kot.kotHeadId != null && kot.kotHeadId!.trim().isNotEmpty)
+              ? kot.kotHeadId!.trim()
+              : kot.id.trim();
+      final serverKot =
+          targetKotId.isNotEmpty
+              ? await ApiService.getKotById(kotHeadId: targetKotId)
+              : null;
 
-      final resolvedKotNo =
-          kot.kotNo.trim().isNotEmpty ? kot.kotNo.trim() : 'KOT';
-      final resolvedOrderNo =
-          (kot.generatedOrderNo != null &&
-                  kot.generatedOrderNo!.trim().isNotEmpty)
-              ? kot.generatedOrderNo!.trim()
-              : ((kot.orderIdentifier != null &&
-                      kot.orderIdentifier!.trim().isNotEmpty)
-                  ? kot.orderIdentifier!.trim()
-                  : (kot.orderNumber.trim().isNotEmpty
-                      ? kot.orderNumber.trim()
-                      : resolvedKotNo));
-      final resolvedTable =
-          kot.tableNumber.trim().isNotEmpty ? kot.tableNumber.trim() : 'Table';
+      List<CartItem> items;
+      String resolvedKotNo;
+      String resolvedOrderNo;
+      String resolvedTable;
+      String resolvedWaiter = '';
+      String? resolvedNote;
+      DateTime resolvedOrderTime = kot.orderTime;
+
+      final serverItems =
+          serverKot != null && serverKot['itemList'] is List
+              ? serverKot['itemList'] as List
+              : null;
+
+      if (serverKot != null && serverItems != null && serverItems.isNotEmpty) {
+        resolvedTable =
+            (serverKot['channelName'] ?? '').toString().trim().isNotEmpty
+                ? serverKot['channelName'].toString().trim()
+                : ((serverKot['orderIdentifier'] ?? '')
+                        .toString()
+                        .trim()
+                        .isNotEmpty
+                    ? serverKot['orderIdentifier'].toString().trim()
+                    : (kot.tableNumber.trim().isNotEmpty
+                        ? kot.tableNumber.trim()
+                        : 'Table'));
+        resolvedKotNo =
+            (serverKot['kotNo'] ?? '').toString().trim().isNotEmpty
+                ? serverKot['kotNo'].toString().trim()
+                : (kot.kotNo.trim().isNotEmpty ? kot.kotNo.trim() : 'KOT');
+        resolvedOrderNo =
+            (serverKot['orderNo'] ?? '').toString().trim().isNotEmpty
+                ? serverKot['orderNo'].toString().trim()
+                : (kot.generatedOrderNo ?? resolvedKotNo);
+        resolvedWaiter = (serverKot['waiterName'] ?? '').toString().trim();
+        final noteText = (serverKot['kotNote'] ?? '').toString().trim();
+        resolvedNote = noteText.isNotEmpty ? noteText : kot.kitchenNote?.trim();
+        resolvedOrderTime =
+            DateTimeFormatter.parseDateTime(serverKot['kotDateTime']) ??
+            kot.orderTime;
+
+        items =
+            serverItems.whereType<Map>().map((raw) {
+              final r = Map<String, dynamic>.from(raw);
+              final qRaw = r['itemQty'];
+              final q =
+                  qRaw is num
+                      ? qRaw.round()
+                      : (double.tryParse(qRaw?.toString() ?? '')?.round() ?? 1);
+              return CartItem(
+                id: (r['orderDetailId'] ?? targetKotId).toString(),
+                name: (r['itemName'] ?? 'Item').toString(),
+                price: 0.0,
+                quantity: q > 0 ? q : 1,
+                tableId: '',
+                tableName: resolvedTable,
+                uom: r['uom']?.toString(),
+                specialNotes:
+                    (r['itemNote'] ?? '').toString().trim().isNotEmpty
+                        ? r['itemNote'].toString().trim()
+                        : null,
+                orderDetailId: r['orderDetailId']?.toString(),
+                parentOrderDetailId: r['parentOrderDetailId']?.toString(),
+                lineType: r['lineType']?.toString() ?? 'Item',
+              );
+            }).toList();
+      } else {
+        items =
+            kot.items
+                .map(
+                  (i) => CartItem(
+                    id: i.id,
+                    name: i.name,
+                    price: i.price,
+                    quantity: i.quantity,
+                    tableId: '',
+                    tableName: kot.tableNumber,
+                    specialNotes: i.specialInstructions,
+                    orderDetailId: i.orderDetailId,
+                    parentOrderDetailId: i.parentOrderDetailId,
+                    lineType: i.lineType,
+                  ),
+                )
+                .toList();
+
+        resolvedKotNo =
+            kot.kotNo.trim().isNotEmpty ? kot.kotNo.trim() : 'KOT';
+        resolvedOrderNo =
+            (kot.generatedOrderNo != null &&
+                    kot.generatedOrderNo!.trim().isNotEmpty)
+                ? kot.generatedOrderNo!.trim()
+                : ((kot.orderIdentifier != null &&
+                        kot.orderIdentifier!.trim().isNotEmpty)
+                    ? kot.orderIdentifier!.trim()
+                    : (kot.orderNumber.trim().isNotEmpty
+                        ? kot.orderNumber.trim()
+                        : resolvedKotNo));
+        resolvedTable =
+            kot.tableNumber.trim().isNotEmpty
+                ? kot.tableNumber.trim()
+                : 'Table';
+        resolvedNote =
+            (kot.kitchenNote != null && kot.kitchenNote!.trim().isNotEmpty)
+                ? kot.kitchenNote!.trim()
+                : null;
+      }
 
       final kotBytes = await PDFService.generateKOT(
         items: items,
         tableId: resolvedTable,
         tableName: resolvedTable,
         orderNumber: resolvedOrderNo,
-        orderTime: kot.orderTime,
+        orderTime: resolvedOrderTime,
         kotNo: resolvedKotNo,
-        waiterName: '',
-        specialNotes: (kot.kitchenNote != null &&
-                kot.kitchenNote!.trim().isNotEmpty)
-            ? kot.kitchenNote!.trim()
-            : null,
+        waiterName: resolvedWaiter,
+        specialNotes:
+            (resolvedNote != null && resolvedNote.isNotEmpty)
+                ? resolvedNote
+                : null,
       );
 
       if (!mounted) return;

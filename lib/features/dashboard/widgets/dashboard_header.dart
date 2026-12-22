@@ -9,12 +9,14 @@ class DashboardHeader extends StatelessWidget {
   final VoidCallback onMenuPressed;
   final VoidCallback onAddOrderPressed;
   final VoidCallback? onReadyToCollectPressed;
+  final VoidCallback? onSearchOrderPressed;
 
   const DashboardHeader({
     super.key,
     required this.onMenuPressed,
     required this.onAddOrderPressed,
     this.onReadyToCollectPressed,
+    this.onSearchOrderPressed,
   });
 
   @override
@@ -63,6 +65,30 @@ class DashboardHeader extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
+
+            if (onSearchOrderPressed != null) ...[
+              Container(
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF1F5F9),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: IconButton(
+                  icon: const Icon(
+                    Icons.search_rounded,
+                    size: 20,
+                    color: AppColors.textSecondary,
+                  ),
+                  onPressed: onSearchOrderPressed,
+                  constraints: const BoxConstraints(
+                    minWidth: 36,
+                    minHeight: 36,
+                  ),
+                  padding: const EdgeInsets.all(6),
+                  tooltip: 'Find running order',
+                ),
+              ),
+              const SizedBox(width: 8),
+            ],
 
             // Notification icon for Ready to Collect orders (appears ONLY when readyCount > 0)
             if (hasReadyItems) ...[

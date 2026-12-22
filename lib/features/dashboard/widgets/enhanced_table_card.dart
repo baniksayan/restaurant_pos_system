@@ -160,7 +160,15 @@ class EnhancedTableCard extends StatelessWidget {
                   // Avatar takes a share of the tile, clamped so it stays
                   // recognisable on small tiles and does not dominate large
                   // ones.
-                  final avatar = (h * 0.34).clamp(34.0, 62.0);
+                  final hasOrderLabel =
+                      table.hasActiveOrders &&
+                      table.activeOrders.last.generatedOrderNo
+                          .trim()
+                          .isNotEmpty;
+                  final avatar =
+                      hasOrderLabel
+                          ? (h * 0.28).clamp(28.0, 54.0)
+                          : (h * 0.34).clamp(34.0, 62.0);
                   final compact = h < 132;
 
                   final nameSize = (w * 0.105).clamp(11.5, 14.0);
@@ -228,6 +236,25 @@ class EnhancedTableCard extends StatelessWidget {
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.center,
                           ),
+
+                          if (table.hasActiveOrders &&
+                              table.activeOrders.last.generatedOrderNo
+                                  .trim()
+                                  .isNotEmpty) ...[
+                            SizedBox(height: gap * 0.4),
+                            Text(
+                              table.activeOrders.last.generatedOrderNo.trim(),
+                              style: TextStyle(
+                                fontSize: (metaSize * 0.9).clamp(8.5, 10.0),
+                                fontWeight: FontWeight.w600,
+                                color: statusConfig.color,
+                                height: 1.1,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                            ),
+                          ],
 
                           // Occupancy. One line whichever state the table is
                           // in, so every card in the grid keeps the same

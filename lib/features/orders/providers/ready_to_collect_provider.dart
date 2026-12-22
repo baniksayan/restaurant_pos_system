@@ -20,7 +20,10 @@ enum ServedDateFilter {
 ///   1. Ready to Collect (Active KOTs waiting on the pass)
 ///   2. All KOTs (Served KOT history, view-only with dynamic search & date filters)
 class ReadyToCollectProvider extends ChangeNotifier {
-  List<ChefOrder> _orders = [];
+  List<ChefOrder> _readyOrders = [];
+  List<ChefOrder> _servedOrders = [];
+  final Map<String, ChefOrder> _optimisticServedOrders = {};
+  bool _hasLoadedServedOrders = false;
   final Set<String> _collectedKotIds = {}; // locally dismissed orders
   bool _isLoading = false;
   String? _error;
@@ -37,18 +40,43 @@ class ReadyToCollectProvider extends ChangeNotifier {
   // ──────────────────────────────── Getters ────────────────────────────────
 
   /// Prepared orders that have NOT yet been marked as collected by the waiter.
-  List<ChefOrder> get readyOrders => _orders
+  List<ChefOrder> get readyOrders => _readyOrders
       .where((o) =>
           o.status == ChefOrderStatus.ready &&
           !_collectedKotIds.contains(o.id))
       .toList();
 
   /// All raw served orders without search/date filter applied.
-  List<ChefOrder> get rawServedOrders => _orders
-      .where((o) =>
-          o.status == ChefOrderStatus.served ||
-          _collectedKotIds.contains(o.id))
-      .toList();
+  List<ChefOrder> get rawServedOrders {
+    final seenIds = <String>{};
+    final combined = <ChefOrder>[];
+
+    for (final order in _servedOrders) {
+      if (order.status == ChefOrderStatus.served ||
+          _collectedKotIds.contains(order.id)) {
+        if (seenIds.add(order.id)) {
+          combined.add(order);
+        }
+      }
+    }
+
+    for (final order in _optimisticServedOrders.values) {
+      if (seenIds.add(order.id)) {
+        combined.add(order);
+      }
+    }
+
+    for (final order in _readyOrders) {
+      if ((order.status == ChefOrderStatus.served ||
+              _collectedKotIds.contains(order.id)) &&
+          seenIds.add(order.id)) {
+        combined.add(order);
+      }
+    }
+
+    combined.sort((a, b) => b.orderTime.compareTo(a.orderTime));
+    return combined;
+  }
 
   /// Orders that have already been served, dynamically filtered by search query
   /// and selected date range.
@@ -160,6 +188,9 @@ class ReadyToCollectProvider extends ChangeNotifier {
     if (_currentTabIndex != index) {
       _currentTabIndex = index;
       notifyListeners();
+      if (index == 1 && !_hasLoadedServedOrders) {
+        fetchOrders(silent: _servedOrders.isNotEmpty, includeServed: true);
+      }
     }
   }
 
@@ -244,6 +275,8 @@ class ReadyToCollectProvider extends ChangeNotifier {
     _startPolling();
   }
 
+  void startPolling() => _startPolling();
+
   void _startPolling({Duration interval = const Duration(seconds: 20)}) {
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(interval, (_) {
@@ -268,13 +301,15 @@ class ReadyToCollectProvider extends ChangeNotifier {
 
   // ────────────────────────────── API calls ────────────────────────────────
 
-  /// Fetches KOT orders with status 3 (Ready to Serve) and status 5 (Served).
+  /// Fetches KOT orders with status 3 (Ready to Serve) for the pass, and
+  /// lazily fetches status 5 (Served) only when viewing/filtering Served History.
   ///
   /// [silent] – if true, skips the loading spinner (used for background polls).
   Future<void> fetchOrders({
     bool silent = false,
     DateTime? fromDate,
     DateTime? toDate,
+    bool includeServed = false,
   }) async {
     if (!silent) {
       _isLoading = true;
@@ -283,13 +318,33 @@ class ReadyToCollectProvider extends ChangeNotifier {
     }
 
     try {
-      // statusId 3 == "Prepared / Ready to Serve", statusId 5 == "Served"
-      final fresh = await ChefApi.fetchChefOrders(
-        statusIds: [3, 5],
-        fromDate: fromDate ?? _currentFromDate,
-        toDate: toDate ?? _currentToDate,
-      );
-      _orders = fresh;
+      final shouldFetchServed =
+          _currentTabIndex == 1 ||
+          includeServed ||
+          fromDate != null ||
+          toDate != null;
+
+      if (shouldFetchServed) {
+        final effectiveFrom = fromDate ?? _currentFromDate;
+        final effectiveTo = toDate ?? _currentToDate;
+        final results = await Future.wait([
+          ChefApi.fetchChefOrders(statusIds: const [3]),
+          ChefApi.fetchChefOrders(
+            statusIds: const [5],
+            fromDate: effectiveFrom,
+            toDate: effectiveTo,
+          ),
+        ]);
+        _readyOrders = results[0];
+        _servedOrders = results[1];
+        _hasLoadedServedOrders = true;
+        for (final s in _servedOrders) {
+          _optimisticServedOrders.remove(s.id);
+        }
+      } else {
+        // Spec 4.2 #10 & 6.F: Ready-to-Collect polls statusIds: [3] only.
+        _readyOrders = await ChefApi.fetchChefOrders(statusIds: const [3]);
+      }
       _error = null;
     } catch (e) {
       if (kDebugMode) {
@@ -309,30 +364,51 @@ class ReadyToCollectProvider extends ChangeNotifier {
   /// Mark an order as collected by the waiter and transition STATUS 3 -> STATUS 5.
   ///
   /// STATUS 5 (Served) is exclusively completed by the Operator/Waiter side.
-  /// Dispatches POST Order/updateKotDetails with statusId: 5.
+  /// Uses `Order/UpdateKotHeadStatus` when `kotHeadId` is available, else `Order/updateKotDetails`.
   Future<bool> markAsCollected(String kotId) async {
     // 1. Optimistic dismissal from readyOrders -> moves to servedOrders
+    final index = _readyOrders.indexWhere((o) => o.id == kotId);
+    final existing = index != -1 ? _readyOrders[index] : null;
+    final previousOptimistic = _optimisticServedOrders[kotId];
+
     _collectedKotIds.add(kotId);
+    if (existing != null) {
+      _optimisticServedOrders[kotId] = existing.copyWith(
+        status: ChefOrderStatus.served,
+      );
+    }
     notifyListeners();
 
     try {
-      final success = await ChefApi.updateKotStatus(
-        kotId: kotId,
-        statusId: 5,
-      );
+      final headId = existing?.kotHeadId?.trim();
+      final bool success;
+      if (headId != null && headId.isNotEmpty) {
+        success = await ChefApi.updateKotHeadStatus(
+          kotHeadId: headId,
+          statusId: 5,
+        );
+      } else {
+        success = await ChefApi.updateKotStatus(
+          kotId: kotId,
+          statusId: 5,
+        );
+      }
 
       if (!success) {
         // Rollback if backend update failed
         _collectedKotIds.remove(kotId);
+        if (previousOptimistic != null) {
+          _optimisticServedOrders[kotId] = previousOptimistic;
+        } else {
+          _optimisticServedOrders.remove(kotId);
+        }
         notifyListeners();
         return false;
       }
 
       // Update in cached list
-      final index = _orders.indexWhere((o) => o.id == kotId);
-      if (index != -1) {
-        final existing = _orders[index];
-        _orders[index] = existing.copyWith(status: ChefOrderStatus.served);
+      if (index != -1 && existing != null) {
+        _readyOrders[index] = existing.copyWith(status: ChefOrderStatus.served);
       }
       notifyListeners();
       return true;
@@ -341,6 +417,11 @@ class ReadyToCollectProvider extends ChangeNotifier {
         debugPrint('[ReadyToCollectProvider] markAsCollected error: $e');
       }
       _collectedKotIds.remove(kotId);
+      if (previousOptimistic != null) {
+        _optimisticServedOrders[kotId] = previousOptimistic;
+      } else {
+        _optimisticServedOrders.remove(kotId);
+      }
       notifyListeners();
       return false;
     }

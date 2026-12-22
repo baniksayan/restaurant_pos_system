@@ -29,10 +29,71 @@ class NavigationProvider extends ChangeNotifier {
     }
   }
 
+  static String formatOrderTypeLabel(
+    String orderType, {
+    String? customerName,
+    String fallbackCustomer = 'Customer',
+  }) {
+    final cust =
+        (customerName != null && customerName.trim().isNotEmpty)
+            ? customerName.trim()
+            : fallbackCustomer;
+    final trimmed = orderType.trim();
+    if (trimmed == 'PhoneOrder' || trimmed == 'Phone') {
+      return 'Phone Order - $cust';
+    }
+    if (trimmed == 'Takeaway') {
+      return 'Takeaway - $cust';
+    }
+    return '$trimmed - $cust';
+  }
+
+  static bool isNonTableChannelSentinel(
+    String? channelOrTableId, {
+    String? activeOrderType,
+  }) {
+    if (channelOrTableId == null || channelOrTableId.trim().isEmpty) {
+      return true;
+    }
+    final clean = channelOrTableId.trim();
+    if (const {'PhoneOrder', 'Takeaway', 'Phone', 'Delivery'}.contains(clean)) {
+      return true;
+    }
+    final active = activeOrderType?.trim();
+    return active != null && active.isNotEmpty && clean == active;
+  }
+
+  bool get hasActiveOrderTarget =>
+      (_selectedTableId != null && _selectedTableId!.trim().isNotEmpty) ||
+      (_selectedOrderType != null && _selectedOrderType!.trim().isNotEmpty);
+
+  (String tableId, String tableName) resolveCartTarget({
+    String fallbackCustomer = 'Customer',
+  }) {
+    final tId = _selectedTableId?.trim() ?? '';
+    final tName = _selectedTableName?.trim() ?? '';
+    if (tId.isNotEmpty) return (tId, tName);
+    final oType = _selectedOrderType?.trim() ?? '';
+    if (oType.isNotEmpty) {
+      return (
+        oType,
+        formatOrderTypeLabel(
+          oType,
+          customerName: _customerName,
+          fallbackCustomer: fallbackCustomer,
+        ),
+      );
+    }
+    return ('', '');
+  }
+
   void selectTable(String tableId, String tableName, String location) {
     _selectedTableId = tableId;
     _selectedTableName = tableName;
     _selectedLocation = location;
+    _selectedOrderType = null;
+    _customerName = null;
+    _customerPhone = null;
     _currentIndex = 1; // Menu tab
     notifyListeners();
   }

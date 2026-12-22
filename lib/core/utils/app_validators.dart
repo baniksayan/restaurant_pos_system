@@ -3,7 +3,9 @@ import 'package:restaurant_pos_system/core/constants/app_strings.dart';
 class AppValidators {
   AppValidators._();
 
-  static final RegExp _emailRegex = RegExp(r'^[\w-\.]+@([\w-]+\.)+[\w-]{2,4}$');
+  static final RegExp _emailRegex = RegExp(
+    r'^[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$',
+  );
 
   static final RegExp _indianMobilePrefixRegex = RegExp(r'^[6-9]');
 

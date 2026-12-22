@@ -10,11 +10,17 @@ import 'package:restaurant_pos_system/features/orders/views/orders_management_vi
 import 'package:restaurant_pos_system/features/orders/views/ready_to_collect_orders_view.dart';
 import 'package:restaurant_pos_system/features/payment/views/pending_payments_view.dart';
 import 'package:restaurant_pos_system/features/orders/views/reprint_view.dart';
+import 'package:restaurant_pos_system/features/billing/widgets/combined_billing_dialog.dart';
+import 'package:restaurant_pos_system/features/day_end/providers/day_end_provider.dart';
+import 'package:restaurant_pos_system/features/day_end/views/day_end_view.dart';
 import 'package:restaurant_pos_system/features/profile/views/profile_view.dart';
 import 'package:restaurant_pos_system/shared/widgets/overlays/hourglass_loading_overlay.dart';
 import 'package:restaurant_pos_system/shared/widgets/dialogs/sign_out_confirmation_dialog.dart';
 import '../providers/dashboard_provider.dart';
+import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:restaurant_pos_system/features/auth/providers/auth_provider.dart';
+import 'package:restaurant_pos_system/features/auth/views/switch_role_screen.dart';
+import 'package:restaurant_pos_system/features/auth/widgets/switch_restaurant_dialog.dart';
 import 'package:restaurant_pos_system/core/constants/app_strings.dart';
 import 'package:restaurant_pos_system/core/utils/snackbar_helper.dart';
 import 'package:restaurant_pos_system/shared/widgets/feedback/app_version_label.dart';
@@ -110,6 +116,16 @@ class _HamburgerDrawerState extends State<HamburgerDrawer> {
                             },
                           ),
                           const SizedBox(height: 6),
+                          _buildCleanNavTile(
+                            title: 'Combine / Customer Bill',
+                            subtitle: 'Bill multiple tables or by customer',
+                            icon: Icons.merge_type_rounded,
+                            onTap: () {
+                              Navigator.pop(context);
+                              CombinedBillingDialog.show(context);
+                            },
+                          ),
+                          const SizedBox(height: 6),
                           // Look back at any past bill or KOT and
                           // reprint/view it — one entry, two tabs, rather
                           // than splitting bills and KOTs across separate
@@ -132,6 +148,8 @@ class _HamburgerDrawerState extends State<HamburgerDrawer> {
                           // Orders prepared by kitchen and waiting to be
                           // collected from the kitchen pass by the waiter.
                           _buildReadyToCollectTile(),
+                          const SizedBox(height: 6),
+                          _buildDayEndTile(context),
                           const SizedBox(height: 16),
 
                           // Section 3: Clean Account List (Profile)
@@ -184,6 +202,7 @@ class _HamburgerDrawerState extends State<HamburgerDrawer> {
   }
 
   Widget _buildDrawerHeader() {
+    final restaurantName = (HiveService.getRestaurantName() ?? '').trim();
     return Container(
       padding: const EdgeInsets.all(16),
       margin: const EdgeInsets.fromLTRB(14, 12, 14, 8),
@@ -227,9 +246,9 @@ class _HamburgerDrawerState extends State<HamburgerDrawer> {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Text(
-                  'WhizEats Pro',
-                  style: TextStyle(
+                Text(
+                  restaurantName.isNotEmpty ? restaurantName : 'WhizEats Pro',
+                  style: const TextStyle(
                     fontSize: 15.5,
                     fontWeight: FontWeight.w700,
                     color: AppColors.textPrimary,
@@ -461,6 +480,25 @@ class _HamburgerDrawerState extends State<HamburgerDrawer> {
     );
   }
 
+  Widget _buildDayEndTile(BuildContext context) {
+    final isClosed = DayEndProvider.maybeOf(context, listen: true)?.isDayClosed ?? false;
+    return _buildCleanNavTile(
+      title: 'Day-End',
+      subtitle:
+          isClosed
+              ? 'Day closed · View summary'
+              : 'Review totals & close business day',
+      icon: Icons.event_available_rounded,
+      onTap: () {
+        Navigator.pop(context);
+        Navigator.push(
+          context,
+          MaterialPageRoute(builder: (_) => const DayEndView()),
+        );
+      },
+    );
+  }
+
   Widget _buildCleanAccountList() {
     return Column(
       children: [
@@ -474,6 +512,32 @@ class _HamburgerDrawerState extends State<HamburgerDrawer> {
               context,
               MaterialPageRoute(builder: (context) => const ProfileView()),
             );
+          },
+        ),
+        const SizedBox(height: 6),
+        if (AuthProvider.maybeOf(context, listen: true) case final authProvider?
+            when authProvider.eligibleRoles.isNotEmpty) ...[
+          _buildCleanNavTile(
+            title: AppStrings.auth.switchRole,
+            subtitle: authProvider.switchRoleMenuSubtitle,
+            icon: Icons.badge_outlined,
+            onTap: () {
+              Navigator.pop(context);
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const SwitchRoleScreen()),
+              );
+            },
+          ),
+          const SizedBox(height: 6),
+        ],
+        _buildCleanNavTile(
+          title: AppStrings.auth.switchRestaurant,
+          subtitle: AppStrings.auth.switchRestaurantSubtitle,
+          icon: Icons.swap_horiz_rounded,
+          onTap: () {
+            Navigator.pop(context);
+            SwitchRestaurantDialog.show(context);
           },
         ),
         // Settings and Performance commented out per request
@@ -666,6 +730,7 @@ class _HamburgerDrawerState extends State<HamburgerDrawer> {
       );
 
       final authProvider = context.read<AuthProvider>();
+      DayEndProvider.maybeOf(context)?.reset();
       await authProvider.logout();
 
       await Future.delayed(const Duration(milliseconds: 500));

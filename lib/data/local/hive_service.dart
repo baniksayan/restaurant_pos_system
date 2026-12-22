@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:restaurant_pos_system/core/constants/storage_keys.dart';
 import 'package:restaurant_pos_system/data/models/auth_api_res_model.dart';
 import 'models/table_model.dart';
@@ -11,6 +13,8 @@ class HiveService {
   static const String _syncBoxName = StorageKeys.syncQueueBox;
   static const String _posBoxName = StorageKeys.posBox;
   static const String _authBoxName = StorageKeys.authBox;
+  static const String _secureAuthBoxName = StorageKeys.secureAuthBox;
+  static const String _encryptionKeyPref = 'hive_secure_auth_key_v1';
 
   static Future<void> init() async {
     await Hive.initFlutter();
@@ -26,6 +30,55 @@ class HiveService {
     await Hive.openBox(_syncBoxName);
     await Hive.openBox(_posBoxName);
     await Hive.openBox(_authBoxName);
+    await _openSecureAuthBox();
+  }
+
+  static Future<void> _openSecureAuthBox() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final encodedKey = prefs.getString(_encryptionKeyPref);
+      List<int> keyBytes;
+      if (encodedKey != null && encodedKey.isNotEmpty) {
+        try {
+          final decoded = base64Decode(encodedKey);
+          if (decoded.length == 32) {
+            keyBytes = decoded;
+          } else {
+            keyBytes = Hive.generateSecureKey();
+            await prefs.setString(_encryptionKeyPref, base64Encode(keyBytes));
+          }
+        } catch (_) {
+          keyBytes = Hive.generateSecureKey();
+          await prefs.setString(_encryptionKeyPref, base64Encode(keyBytes));
+        }
+      } else {
+        keyBytes = Hive.generateSecureKey();
+        await prefs.setString(_encryptionKeyPref, base64Encode(keyBytes));
+      }
+
+      try {
+        await Hive.openBox(
+          _secureAuthBoxName,
+          encryptionCipher: HiveAesCipher(keyBytes),
+        );
+      } catch (e) {
+        if (kDebugMode) {
+          debugPrint('[HiveService] Re-creating corrupted secure auth box: $e');
+        }
+        await Hive.deleteBoxFromDisk(_secureAuthBoxName);
+        await Hive.openBox(
+          _secureAuthBoxName,
+          encryptionCipher: HiveAesCipher(keyBytes),
+        );
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[HiveService] Fallback opening secure auth box: $e');
+      }
+      if (!Hive.isBoxOpen(_secureAuthBoxName)) {
+        await Hive.openBox(_secureAuthBoxName);
+      }
+    }
   }
 
   // Get box instances
@@ -34,6 +87,18 @@ class HiveService {
   static Box get syncBox => Hive.box(_syncBoxName);
   static Box get posBox => Hive.box(_posBoxName);
   static Box get authBox => Hive.box(_authBoxName);
+
+  static Box? get _safePosBox =>
+      Hive.isBoxOpen(_posBoxName) ? Hive.box(_posBoxName) : null;
+
+  /// Uses the AES-encrypted box in production and falls back to `posBox` in
+  /// isolated tests that only open `StorageKeys.posBox`.
+  static Box? get _authSecretBox {
+    if (Hive.isBoxOpen(_secureAuthBoxName)) {
+      return Hive.box(_secureAuthBoxName);
+    }
+    return _safePosBox;
+  }
 
   // Table CRUD operations
   static Future<void> saveTable(TableModel table) async {
@@ -80,17 +145,169 @@ class HiveService {
         .toList();
   }
 
-  // Auth Token Management
+  // Auth Token & Session Management (stored in encrypted Hive box)
   static Future<void> saveAuthToken(String token) async {
-    await posBox.put(StorageKeys.token, token);
+    await _authSecretBox?.put(StorageKeys.token, token);
   }
 
   static String getAuthToken() {
-    return posBox.get(StorageKeys.token, defaultValue: '');
+    try {
+      final box = _authSecretBox;
+      if (box == null) return '';
+      final val = box.get(StorageKeys.token) ?? _safePosBox?.get(StorageKeys.token);
+      return val?.toString() ?? '';
+    } catch (_) {
+      return '';
+    }
   }
 
   static Future<void> clearAuthToken() async {
-    await posBox.delete(StorageKeys.token);
+    await _authSecretBox?.delete(StorageKeys.token);
+    await _safePosBox?.delete(StorageKeys.token);
+  }
+
+  static Future<void> saveRefreshToken(String refreshToken) async {
+    await _authSecretBox?.put(StorageKeys.refreshToken, refreshToken);
+  }
+
+  static String getRefreshToken() {
+    try {
+      final box = _authSecretBox;
+      if (box == null) return '';
+      return box.get(StorageKeys.refreshToken)?.toString() ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  static Future<void> saveTokenExpiresAt(String expiresAt) async {
+    await _authSecretBox?.put(StorageKeys.tokenExpiresAt, expiresAt);
+  }
+
+  static String? getTokenExpiresAt() {
+    try {
+      final val = _authSecretBox?.get(StorageKeys.tokenExpiresAt)?.toString();
+      return (val != null && val.isNotEmpty) ? val : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Parses an ISO timestamp that represents UTC (even when the server omits
+  /// a trailing `Z` offset, e.g. `"2026-12-14T19:42:10"`).
+  static DateTime? parseUtcTimestamp(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final hasZone = trimmed.endsWith('Z') ||
+        trimmed.endsWith('z') ||
+        RegExp(r'[+-]\d{2}:?\d{2}$').hasMatch(trimmed);
+    final normalized = hasZone ? trimmed : '${trimmed}Z';
+    return DateTime.tryParse(normalized)?.toUtc();
+  }
+
+  static bool isAccessTokenExpiredOrExpiringSoon({
+    Duration buffer = const Duration(seconds: 60),
+  }) {
+    final expiresAtUtc = parseUtcTimestamp(getTokenExpiresAt());
+    if (expiresAtUtc == null) return false;
+    return DateTime.now().toUtc().add(buffer).isAfter(expiresAtUtc);
+  }
+
+  static Future<void> saveTokenPair({
+    required String posToken,
+    required String refreshToken,
+    required String tokenExpiresAt,
+  }) async {
+    await saveAuthToken(posToken);
+    await saveRefreshToken(refreshToken);
+    await saveTokenExpiresAt(tokenExpiresAt);
+    final currentAuth = getAuthData();
+    if (currentAuth?.data != null) {
+      currentAuth!.data!
+        ..posToken = posToken
+        ..refreshToken = refreshToken
+        ..tokenExpiresAt = tokenExpiresAt;
+      await _authSecretBox?.put(StorageKeys.authData, currentAuth.toJson());
+    }
+  }
+
+  static Future<void> saveSiteId(String siteId) async {
+    await _authSecretBox?.put(StorageKeys.siteId, siteId);
+  }
+
+  static String? getSiteId() {
+    try {
+      final val = _authSecretBox?.get(StorageKeys.siteId)?.toString();
+      if (val != null && val.isNotEmpty) return val;
+      return getAuthData()?.data?.siteId;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveRestaurantName(String restaurantName) async {
+    await _authSecretBox?.put(StorageKeys.restaurantName, restaurantName);
+  }
+
+  static String? getRestaurantName() {
+    try {
+      final val = _authSecretBox?.get(StorageKeys.restaurantName)?.toString();
+      if (val != null && val.isNotEmpty) return val;
+      return getAuthData()?.data?.restaurantName;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveLoggedInEmail(String email) async {
+    await _authSecretBox?.put(StorageKeys.loggedInEmail, email);
+  }
+
+  static String? getLoggedInEmail() {
+    try {
+      final val = _authSecretBox?.get(StorageKeys.loggedInEmail)?.toString();
+      if (val != null && val.isNotEmpty) return val;
+      return getAuthData()?.data?.userDetails?.email;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveRoles(List<Roles> roles) async {
+    await _authSecretBox?.put(
+      StorageKeys.authRoles,
+      roles.map((r) => r.toJson()).toList(),
+    );
+  }
+
+  static List<Roles> getRoles() {
+    try {
+      final raw = _authSecretBox?.get(StorageKeys.authRoles);
+      if (raw is List) {
+        final casted = _deepCast(raw) as List;
+        return casted
+            .whereType<Map>()
+            .map((m) => Roles.fromJson(Map<String, dynamic>.from(m)))
+            .toList();
+      }
+      return getAuthData()?.data?.roles ?? [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  static Future<void> saveActiveRole(String roleKey) async {
+    await _authSecretBox?.put(StorageKeys.activeRole, roleKey);
+  }
+
+  static String? getActiveRole() {
+    try {
+      final val = _authSecretBox?.get(StorageKeys.activeRole)?.toString();
+      return (val != null && val.isNotEmpty) ? val : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   // Helper for deep recursive Map and List casting from Hive
@@ -105,16 +322,41 @@ class HiveService {
 
   // Auth Data Management
   static Future<void> saveAuthData(dynamic data) async {
+    final secretBox = _authSecretBox;
+    if (secretBox == null) return;
     // Store as a plain Map (JSON) to avoid requiring a Hive TypeAdapter
     if (data is AuthApiResModel) {
-      await posBox.put(StorageKeys.authData, data.toJson());
-      // Also save locations into dedicated key for robust offline retrieval
-      if (data.data?.location != null && data.data!.location!.isNotEmpty) {
-        await saveLocations(data.data!.location!);
+      await secretBox.put(StorageKeys.authData, data.toJson());
+      final loginData = data.data;
+      if (loginData != null) {
+        if ((loginData.posToken ?? '').isNotEmpty) {
+          await saveAuthToken(loginData.posToken!);
+        }
+        if ((loginData.refreshToken ?? '').isNotEmpty) {
+          await saveRefreshToken(loginData.refreshToken!);
+        }
+        if ((loginData.tokenExpiresAt ?? '').isNotEmpty) {
+          await saveTokenExpiresAt(loginData.tokenExpiresAt!);
+        }
+        if ((loginData.siteId ?? '').isNotEmpty) {
+          await saveSiteId(loginData.siteId!);
+        }
+        if ((loginData.restaurantName ?? '').isNotEmpty) {
+          await saveRestaurantName(loginData.restaurantName!);
+        }
+        if ((loginData.userDetails?.email ?? '').isNotEmpty) {
+          await saveLoggedInEmail(loginData.userDetails!.email!);
+        }
+        if (loginData.roles != null) {
+          await saveRoles(loginData.roles!);
+        }
+        if (loginData.location != null && loginData.location!.isNotEmpty) {
+          await saveLocations(loginData.location!);
+        }
       }
     } else {
       // Fallback: store whatever was provided (defensive)
-      await posBox.put(StorageKeys.authData, data);
+      await secretBox.put(StorageKeys.authData, data);
       if (data is Map && data['data'] is Map && data['data']['location'] is List) {
         try {
           final locs = (data['data']['location'] as List)
@@ -127,7 +369,9 @@ class HiveService {
   }
 
   static AuthApiResModel? getAuthData() {
-    final raw = posBox.get(StorageKeys.authData);
+    final raw =
+        _authSecretBox?.get(StorageKeys.authData) ??
+        _safePosBox?.get(StorageKeys.authData);
     if (raw == null) return null;
     // If the stored value is already the model (unlikely), return it.
     if (raw is AuthApiResModel) return raw;
@@ -152,8 +396,17 @@ class HiveService {
   }
 
   static Future<void> clearAuthData() async {
-    await posBox.delete(StorageKeys.token);
-    await posBox.delete(StorageKeys.authData);
+    await _authSecretBox?.delete(StorageKeys.token);
+    await _authSecretBox?.delete(StorageKeys.refreshToken);
+    await _authSecretBox?.delete(StorageKeys.tokenExpiresAt);
+    await _authSecretBox?.delete(StorageKeys.siteId);
+    await _authSecretBox?.delete(StorageKeys.restaurantName);
+    await _authSecretBox?.delete(StorageKeys.authRoles);
+    await _authSecretBox?.delete(StorageKeys.activeRole);
+    await _authSecretBox?.delete(StorageKeys.loggedInEmail);
+    await _authSecretBox?.delete(StorageKeys.authData);
+    await _safePosBox?.delete(StorageKeys.token);
+    await _safePosBox?.delete(StorageKeys.authData);
   }
 
   /// Full dynamic display name of the currently logged-in staff / waiter.
@@ -173,17 +426,26 @@ class HiveService {
     }
   }
 
+  /// Whether the signed-in restaurant requires KOT creation before billing.
+  static bool isKotNeeded() {
+    try {
+      return getAuthData()?.data?.userDetails?.isKotNeeded ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
   // User ID Management (Updated methods using both posBox and authBox)
   static String? getUserId() {
     try {
-      return posBox.get(StorageKeys.userId);
+      return _safePosBox?.get(StorageKeys.userId);
     } catch (_) {
       return null;
     }
   }
 
   static void setUserId(String userId) {
-    posBox.put(StorageKeys.userId, userId);
+    _safePosBox?.put(StorageKeys.userId, userId);
   }
 
   // Legacy hardcoded waiter GUID that previously belonged to a single staff profile
@@ -193,7 +455,7 @@ class HiveService {
   // Waiter ID Management (Updated methods using both posBox and authBox)
   static String? getWaiterId() {
     try {
-      final stored = posBox.get(StorageKeys.waiterId)?.toString();
+      final stored = _safePosBox?.get(StorageKeys.waiterId)?.toString();
       final userId = getUserId();
       if (stored == null || stored.isEmpty) return userId;
       if (stored.toLowerCase() == _legacyHardcodedWaiterId &&
@@ -209,47 +471,47 @@ class HiveService {
   }
 
   static void setWaiterId(String waiterId) {
-    posBox.put(StorageKeys.waiterId, waiterId);
+    _safePosBox?.put(StorageKeys.waiterId, waiterId);
   }
 
   // Outlet ID Management
   static int? getOutletId() {
     try {
-      return posBox.get(StorageKeys.outletId);
+      return _safePosBox?.get(StorageKeys.outletId);
     } catch (_) {
       return null;
     }
   }
 
   static void setOutletId(int outletId) {
-    posBox.put(StorageKeys.outletId, outletId);
-    posBox.put(StorageKeys.selectedLocationId, outletId);
+    _safePosBox?.put(StorageKeys.outletId, outletId);
+    _safePosBox?.put(StorageKeys.selectedLocationId, outletId);
   }
 
   // Location Management
   static int? getSelectedLocationId() {
     try {
-      return posBox.get(StorageKeys.selectedLocationId) ?? getOutletId();
+      return _safePosBox?.get(StorageKeys.selectedLocationId) ?? getOutletId();
     } catch (_) {
       return null;
     }
   }
 
   static Future<void> setSelectedLocationId(int locationId) async {
-    await posBox.put(StorageKeys.selectedLocationId, locationId);
+    await _safePosBox?.put(StorageKeys.selectedLocationId, locationId);
     setOutletId(locationId);
   }
 
   static String? getSelectedLocationName() {
     try {
-      return posBox.get(StorageKeys.selectedLocationName);
+      return _safePosBox?.get(StorageKeys.selectedLocationName);
     } catch (_) {
       return null;
     }
   }
 
   static Future<void> setSelectedLocationName(String locationName) async {
-    await posBox.put(StorageKeys.selectedLocationName, locationName);
+    await _safePosBox?.put(StorageKeys.selectedLocationName, locationName);
   }
 
   // KDS State Persistence (Tab Index & Status Filter)
@@ -278,7 +540,8 @@ class HiveService {
   static Future<void> saveLocations(List<Location> locations) async {
     try {
       final list = locations.map((loc) => loc.toJson()).toList();
-      await posBox.put(StorageKeys.locations, list);
+      await _authSecretBox?.put(StorageKeys.locations, list);
+      await _safePosBox?.put(StorageKeys.locations, list);
     } catch (e) {
       if (kDebugMode) {
         debugPrint('[HiveService] Failed to save locations: $e');
@@ -294,7 +557,9 @@ class HiveService {
 
     // 1. Populate from dedicated locations cache
     try {
-      final raw = posBox.get(StorageKeys.locations);
+      final raw =
+          _authSecretBox?.get(StorageKeys.locations) ??
+          _safePosBox?.get(StorageKeys.locations);
       if (raw is List && raw.isNotEmpty) {
         final casted = _deepCast(raw) as List;
         for (final item in casted) {
@@ -332,24 +597,29 @@ class HiveService {
   /// Wipes all user-specific and company-specific data from Hive upon logout or uninstall.
   static Future<void> clearAllUserData() async {
     try {
-      await posBox.delete(StorageKeys.token);
-      await posBox.delete(StorageKeys.authData);
-      await posBox.delete(StorageKeys.userId);
-      await posBox.delete(StorageKeys.waiterId);
-      await posBox.delete(StorageKeys.outletId);
-      await posBox.delete(StorageKeys.selectedLocationName);
-      await posBox.delete(StorageKeys.selectedLocationId);
-      await posBox.delete(StorageKeys.locations);
-      await posBox.delete(StorageKeys.kdsSelectedTabIndex);
-      await posBox.delete(StorageKeys.kdsSelectedStatusFilter);
-      await posBox.delete(StorageKeys.companySiteUrl);
-      await posBox.delete(StorageKeys.isChefLoggedIn);
-      await posBox.delete(StorageKeys.taxData);
-      await posBox.delete(StorageKeys.taxDataTimestamp);
-      await posBox.delete(StorageKeys.companyInfo);
-      await tablesBox.clear();
-      await ordersBox.clear();
-      await syncBox.clear();
+      await clearAuthData();
+      if (Hive.isBoxOpen(_secureAuthBoxName)) {
+        await Hive.box(_secureAuthBoxName).clear();
+      }
+      final pBox = _safePosBox;
+      if (pBox != null) {
+        await pBox.delete(StorageKeys.userId);
+        await pBox.delete(StorageKeys.waiterId);
+        await pBox.delete(StorageKeys.outletId);
+        await pBox.delete(StorageKeys.selectedLocationName);
+        await pBox.delete(StorageKeys.selectedLocationId);
+        await pBox.delete(StorageKeys.locations);
+        await pBox.delete(StorageKeys.kdsSelectedTabIndex);
+        await pBox.delete(StorageKeys.kdsSelectedStatusFilter);
+        await pBox.delete(StorageKeys.companySiteUrl);
+        await pBox.delete(StorageKeys.isChefLoggedIn);
+        await pBox.delete(StorageKeys.taxData);
+        await pBox.delete(StorageKeys.taxDataTimestamp);
+        await pBox.delete(StorageKeys.companyInfo);
+      }
+      if (Hive.isBoxOpen(_tablesBoxName)) await tablesBox.clear();
+      if (Hive.isBoxOpen(_ordersBoxName)) await ordersBox.clear();
+      if (Hive.isBoxOpen(_syncBoxName)) await syncBox.clear();
       if (kDebugMode) {
         debugPrint('[HiveService] All local user data cleared completely');
       }
@@ -362,28 +632,29 @@ class HiveService {
 
   // Company Site URL Management
   static String? getCompanySiteUrl() {
-    return posBox.get(StorageKeys.companySiteUrl);
+    return _safePosBox?.get(StorageKeys.companySiteUrl);
   }
 
   static void setCompanySiteUrl(String companySiteUrl) {
-    posBox.put(StorageKeys.companySiteUrl, companySiteUrl);
+    _safePosBox?.put(StorageKeys.companySiteUrl, companySiteUrl);
   }
 
   static void clearCompanySiteUrl() {
-    posBox.delete(StorageKeys.companySiteUrl);
+    _safePosBox?.delete(StorageKeys.companySiteUrl);
   }
 
   // Chef Session Management
   static Future<void> setChefSession(bool isChef) async {
-    await posBox.put(StorageKeys.isChefLoggedIn, isChef);
+    await _safePosBox?.put(StorageKeys.isChefLoggedIn, isChef);
   }
 
   static bool isChefLoggedIn() {
-    return posBox.get(StorageKeys.isChefLoggedIn, defaultValue: false) == true;
+    return _safePosBox?.get(StorageKeys.isChefLoggedIn, defaultValue: false) ==
+        true;
   }
 
   static Future<void> clearChefSession() async {
-    await posBox.delete(StorageKeys.isChefLoggedIn);
+    await _safePosBox?.delete(StorageKeys.isChefLoggedIn);
   }
 
   // Tax Data Management
@@ -893,10 +1164,13 @@ class HiveService {
 
   // Utility method to clear all data (useful for logout)
   static Future<void> clearAllData() async {
-    await posBox.clear();
-    await authBox.clear();
-    await tablesBox.clear();
-    await ordersBox.clear();
-    await syncBox.clear();
+    if (Hive.isBoxOpen(_secureAuthBoxName)) {
+      await Hive.box(_secureAuthBoxName).clear();
+    }
+    if (Hive.isBoxOpen(_posBoxName)) await posBox.clear();
+    if (Hive.isBoxOpen(_authBoxName)) await authBox.clear();
+    if (Hive.isBoxOpen(_tablesBoxName)) await tablesBox.clear();
+    if (Hive.isBoxOpen(_ordersBoxName)) await ordersBox.clear();
+    if (Hive.isBoxOpen(_syncBoxName)) await syncBox.clear();
   }
 }

@@ -12,15 +12,20 @@ class OrderChannelListApiResponseModel {
   });
 
   OrderChannelListApiResponseModel.fromJson(Map<String, dynamic> json) {
-    if (json['data'] != null) {
+    final rawData = json['data'];
+    if (rawData is List) {
       data = <TableData>[];
-      json['data'].forEach((v) {
-        data!.add(TableData.fromJson(v));
-      });
+      for (final v in rawData) {
+        if (v is Map<String, dynamic>) {
+          data!.add(TableData.fromJson(v));
+        } else if (v is Map) {
+          data!.add(TableData.fromJson(Map<String, dynamic>.from(v)));
+        }
+      }
     }
-    message = json['message'];
-    isSuccess = json['isSuccess'];
-    statusCode = json['statusCode'];
+    message = json['message']?.toString();
+    isSuccess = json['isSuccess'] is bool ? json['isSuccess'] as bool : null;
+    statusCode = (json['statusCode'] as num?)?.toInt();
   }
 
   Map<String, dynamic> toJson() {

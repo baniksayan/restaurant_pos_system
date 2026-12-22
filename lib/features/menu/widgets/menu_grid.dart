@@ -10,6 +10,8 @@ import 'package:restaurant_pos_system/shared/widgets/layout/empty_state_widget.d
 import 'package:restaurant_pos_system/shared/widgets/layout/skeleton_loader.dart';
 import 'menu_item_card.dart';
 import 'package:restaurant_pos_system/core/constants/app_strings.dart';
+import 'package:restaurant_pos_system/data/models/menu_api_res_model.dart';
+import 'package:restaurant_pos_system/features/order_taking/widgets/item_options_dialog.dart';
 
 class MenuGrid extends StatelessWidget {
   final bool canOrder;
@@ -144,43 +146,80 @@ class MenuGrid extends StatelessWidget {
         }
 
         final hasFloatingCart = canOrder && cartProvider.newItemsCount > 0;
-        return Padding(
-          padding: EdgeInsets.fromLTRB(16, 12, 16, hasFloatingCart ? 80 : 16),
-          child: GridView.builder(
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            physics: const AlwaysScrollableScrollPhysics(),
-            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 185,
-              mainAxisExtent: 245,
-              crossAxisSpacing: 12,
-              mainAxisSpacing: 12,
-            ),
-            itemCount: filteredItems.length,
-            itemBuilder: (context, index) {
-              final item = filteredItems[index];
-              final itemId = item.productId ?? '';
+        return NotificationListener<ScrollNotification>(
+          onNotification: (notification) {
+            if (notification.metrics.pixels >=
+                    notification.metrics.maxScrollExtent - 200 &&
+                menuProvider.hasMorePages &&
+                !menuProvider.isLoadingMore) {
+              final outletId =
+                  menuProvider.currentOutletId ??
+                  HiveService.getSelectedLocationId() ??
+                  HiveService.getOutletId() ??
+                  0;
+              if (outletId > 0) {
+                menuProvider.loadMoreMenuItems(outletId: outletId);
+              }
+            }
+            return false;
+          },
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(16, 12, 16, hasFloatingCart ? 80 : 16),
+            child: GridView.builder(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              physics: const AlwaysScrollableScrollPhysics(),
+              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+                maxCrossAxisExtent: 185,
+                mainAxisExtent: 245,
+                crossAxisSpacing: 12,
+                mainAxisSpacing: 12,
+              ),
+              itemCount:
+                  filteredItems.length + (menuProvider.isLoadingMore ? 1 : 0),
+              itemBuilder: (context, index) {
+                if (index >= filteredItems.length) {
+                  return const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(16),
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                  );
+                }
+                final item = filteredItems[index];
+                final itemId = item.productId ?? '';
 
-              return MenuItemCard(
-                id: itemId,
-                canOrder: canOrder,
-                name: item.productName ?? '',
-                imageUrl: item.imageThumbUrl,
-                description: item.description ?? '',
-                price: item.productPrice?.toDouble() ?? 0.0,
-                quantity: cartProvider.getNewItemQuantity(
-                  itemId,
-                ), // Show count of new (unprinted) items only
-                cid: item.categoryId ?? '',
-                cname: item.categoryName ?? '',
-                onAdd: () => _addToCart(context, item, cartProvider),
-                onRemove: () => _removeFromCart(itemId, cartProvider),
-                onAddToCart: onAddToCart,
-                isVeg: item.pureVeg ?? false,
-                onQuantityChanged: (newQty) {
-                  _updateCartQuantity(context, item, cartProvider, newQty);
-                },
-              );
-            },
+                return MenuItemCard(
+                  id: itemId,
+                  canOrder: canOrder && item.isAvailable,
+                  isAvailable: item.isAvailable,
+                  hasOptions: item.requiresOptionsPicker,
+                  name: item.productName ?? '',
+                  imageUrl: item.imageThumbUrl,
+                  description: item.description ?? '',
+                  price: item.effectiveDisplayPrice,
+                  originalPrice: item.struckThroughPrice,
+                  quantity: cartProvider.getNewItemQuantity(
+                    itemId,
+                  ), // Show count of new (unprinted) items only
+                  cid: item.categoryId ?? '',
+                  cname: item.categoryName ?? '',
+                  onOpenOptions:
+                      () => _openOptionsPicker(
+                        context,
+                        item,
+                        menuProvider,
+                        cartProvider,
+                      ),
+                  onAdd: () => _addToCart(context, item, cartProvider),
+                  onRemove: () => _removeFromCart(itemId, cartProvider),
+                  onAddToCart: onAddToCart,
+                  isVeg: item.pureVeg ?? false,
+                  onQuantityChanged: (newQty) {
+                    _updateCartQuantity(context, item, cartProvider, newQty);
+                  },
+                );
+              },
+            ),
           ),
         );
       },
@@ -204,40 +243,78 @@ class MenuGrid extends StatelessWidget {
     return null;
   }
 
-  // Helper method to add item to cart
-  void _addToCart(
+  Future<void> _openOptionsPicker(
     BuildContext context,
-    dynamic item,
+    Data item,
+    MenuProvider menuProvider,
     AnimatedCartProvider cartProvider,
-  ) {
+  ) async {
+    final outletId =
+        menuProvider.currentOutletId ??
+        HiveService.getSelectedLocationId() ??
+        HiveService.getOutletId() ??
+        0;
+    if (outletId <= 0 || !item.isAvailable) return;
+
+    final result = await ItemOptionsDialog.show(
+      context,
+      menuItem: item,
+      outletId: outletId,
+    );
+    if (result == null || !context.mounted) return;
+
     final navProvider = Provider.of<NavigationProvider>(context, listen: false);
-
-    // Determine table context for both table orders and phone/takeaway orders
-    String tableId = navProvider.selectedTableId ?? '';
-    String tableName = navProvider.selectedTableName ?? '';
-
-    // For phone/takeaway orders, use appropriate identifiers
-    if (tableId.isEmpty) {
-      if (navProvider.selectedOrderType == 'PhoneOrder') {
-        tableId = 'PhoneOrder';
-        tableName = 'Phone Order - ${navProvider.customerName ?? 'Customer'}';
-      } else if (navProvider.selectedOrderType == 'Takeaway') {
-        tableId = 'Takeaway';
-        tableName = 'Takeaway - ${navProvider.customerName ?? 'Customer'}';
-      }
-    }
+    final (tableId, tableName) = navProvider.resolveCartTarget();
 
     if (tableId.isNotEmpty && tableName.isNotEmpty) {
       cartProvider.addItem(
+        result.itemId,
+        result.displayName,
+        result.servingPrice,
+        tableId,
+        tableName,
+        orderId: _resolveOrderId(context, navProvider),
+        imageUrl: item.imageThumbUrl ?? item.imageUrl,
+        specialNotes: result.note.isNotEmpty ? result.note : null,
+        categoryId: item.categoryId ?? '',
+        categoryName: item.categoryName ?? '',
+        uom: result.uom ?? item.uom,
+        sizeId: result.sizeId,
+        sizeName: result.sizeName,
+        addOns: result.addOns,
+        quantity: result.quantity,
+      );
+    }
+  }
+
+  // Helper method to add item to cart
+  void _addToCart(
+    BuildContext context,
+    Data item,
+    AnimatedCartProvider cartProvider,
+  ) {
+    if (!item.isAvailable) return;
+    final navProvider = Provider.of<NavigationProvider>(context, listen: false);
+
+    // Determine context for both table orders and dynamic non-table channels
+    final (tableId, tableName) = navProvider.resolveCartTarget();
+
+    if (tableId.isNotEmpty && tableName.isNotEmpty) {
+      final singleServingName =
+          item.servings.length == 1 ? item.servings.first.sizeName : null;
+      cartProvider.addItem(
         item.productId ?? '',
         item.productName ?? '',
-        (item.productPrice?.toDouble() ?? 0.0),
+        item.effectiveDisplayPrice,
         tableId,
         tableName,
         orderId: _resolveOrderId(context, navProvider),
         imageUrl: item.imageThumbUrl ?? item.imageUrl,
         categoryId: item.categoryId ?? '',
         categoryName: item.categoryName ?? '',
+        uom: item.uom,
+        sizeId: item.defaultSizeId,
+        sizeName: singleServingName,
       );
     }
   }
@@ -250,39 +327,32 @@ class MenuGrid extends StatelessWidget {
   // Helper method to update item quantity directly
   void _updateCartQuantity(
     BuildContext context,
-    dynamic item,
+    Data item,
     AnimatedCartProvider cartProvider,
     int newQty,
   ) {
     final navProvider = Provider.of<NavigationProvider>(context, listen: false);
 
-    // Determine table context for both table orders and phone/takeaway orders
-    String tableId = navProvider.selectedTableId ?? '';
-    String tableName = navProvider.selectedTableName ?? '';
-
-    // For phone/takeaway orders, use appropriate identifiers
-    if (tableId.isEmpty) {
-      if (navProvider.selectedOrderType == 'PhoneOrder') {
-        tableId = 'PhoneOrder';
-        tableName = 'Phone Order - ${navProvider.customerName ?? 'Customer'}';
-      } else if (navProvider.selectedOrderType == 'Takeaway') {
-        tableId = 'Takeaway';
-        tableName = 'Takeaway - ${navProvider.customerName ?? 'Customer'}';
-      }
-    }
+    // Determine context for both table orders and dynamic non-table channels
+    final (tableId, tableName) = navProvider.resolveCartTarget();
 
     if (tableId.isNotEmpty && tableName.isNotEmpty) {
+      final singleServingName =
+          item.servings.length == 1 ? item.servings.first.sizeName : null;
       cartProvider.setItemQuantity(
         item.productId ?? '',
         newQty,
         item.productName ?? '',
-        (item.productPrice?.toDouble() ?? 0.0),
+        item.effectiveDisplayPrice,
         tableId,
         tableName,
         orderId: _resolveOrderId(context, navProvider),
         imageUrl: item.imageThumbUrl ?? item.imageUrl,
         categoryId: item.categoryId ?? '',
         categoryName: item.categoryName ?? '',
+        uom: item.uom,
+        sizeId: item.defaultSizeId,
+        sizeName: singleServingName,
       );
     }
   }

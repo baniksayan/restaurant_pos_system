@@ -48,6 +48,7 @@ class ProfileHeader extends StatelessWidget {
 
         final email = userDetails?.email ?? authProvider.currentUser ?? '';
         final phone = userDetails?.phone ?? '';
+        final restaurantName = (authProvider.restaurantName ?? '').trim();
 
         return Container(
           padding: const EdgeInsets.all(20),
@@ -111,14 +112,23 @@ class ProfileHeader extends StatelessWidget {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      authProvider.userRole ?? 'Restaurant Manager',
+                      authProvider.activeAppRole?.displayName ??
+                          authProvider.userRole ??
+                          'Restaurant Manager',
                       style: const TextStyle(
                         fontSize: 14,
                         color: Colors.white70,
                       ),
                     ),
+                    if (restaurantName.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      _DetailLine(
+                        icon: Icons.storefront_rounded,
+                        text: restaurantName,
+                      ),
+                    ],
                     if (email.isNotEmpty) ...[
-                      const SizedBox(height: 8),
+                      const SizedBox(height: 4),
                       _DetailLine(icon: Icons.mail_outline_rounded, text: email),
                     ],
                     if (phone.isNotEmpty) ...[

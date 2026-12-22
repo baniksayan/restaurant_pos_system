@@ -34,11 +34,12 @@ class TableRepository {
         debugPrint('[TableRepo] Tables Count: ${response.data?.length ?? 0}');
 
         if (response.data != null && response.data!.isNotEmpty) {
-          // Convert API data to RestaurantTable objects
+          // Convert API data to RestaurantTable objects for the requested channel type
           final apiTables = _convertApiDataToRestaurantTables(
             response.data!,
             locationName: locationName,
             locationId: outletId,
+            orderChannelType: orderChannelType,
           );
           debugPrint(
             '[TableRepo] Successfully converted ${apiTables.length} tables from API',
@@ -75,22 +76,44 @@ class TableRepository {
     }
   }
 
+  static bool _matchesChannelType(String? actualType, String requestedType) {
+    final expected = requestedType.trim().toLowerCase();
+    final actual = (actualType ?? '').trim().toLowerCase();
+    if (expected.isEmpty || expected == 'all') return true;
+    if (actual.isEmpty) return true;
+    if ((expected == 'phone' || expected == 'phoneorder') &&
+        (actual == 'phone' || actual == 'phoneorder')) {
+      return true;
+    }
+    if ((expected == 'takeaway' || expected == 'take away') &&
+        (actual == 'takeaway' || actual == 'take away')) {
+      return true;
+    }
+    return actual == expected;
+  }
+
   /// Convert API data to RestaurantTable objects using YOUR real JSON structure
   static List<RestaurantTable> _convertApiDataToRestaurantTables(
     List<TableData> apiTables, {
     String? locationName,
     int? locationId,
+    String orderChannelType = 'Table',
   }) {
-    debugPrint('[TableRepo] Converting ${apiTables.length} API tables');
+    debugPrint(
+      '[TableRepo] Converting ${apiTables.length} API channels for type=$orderChannelType',
+    );
     debugPrint('[TableRepo] Raw API tables data: $apiTables');
 
     return apiTables
         .where((table) {
-          final isTable = table.channelType?.toLowerCase() == 'table';
-          debugPrint(
-            '[TableRepo] Table ${table.name}: channelType=${table.channelType}, isTable=$isTable',
+          final matches = _matchesChannelType(
+            table.channelType,
+            orderChannelType,
           );
-          return isTable;
+          debugPrint(
+            '[TableRepo] Channel ${table.name}: channelType=${table.channelType}, matches=$matches',
+          );
+          return matches;
         })
         .map((table) {
           debugPrint('[TableRepo] Processing table: ${table.name}');
@@ -193,6 +216,11 @@ class TableRepository {
             status: tableStatus,
             kotGenerated: kotGenerated,
             billGenerated: billGenerated,
+            channelType:
+                (table.channelType != null &&
+                        table.channelType!.trim().isNotEmpty)
+                    ? table.channelType!.trim()
+                    : orderChannelType,
             activeOrders: activeOrders,
           );
         })

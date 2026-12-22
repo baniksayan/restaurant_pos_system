@@ -3,6 +3,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:provider/provider.dart';
+import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/features/billing/providers/billing_provider.dart';
 import 'package:restaurant_pos_system/features/billing/providers/tax_provider.dart';
 import 'package:restaurant_pos_system/data/models/restaurant_table.dart';
@@ -30,6 +31,8 @@ import '../widgets/order_type_selector_dialog.dart';
 import 'package:restaurant_pos_system/features/payment/views/payment_view.dart';
 import '../widgets/customer_details_dialog.dart';
 import '../widgets/dialogs/customer_info_dialog.dart';
+import 'package:restaurant_pos_system/features/day_end/providers/day_end_provider.dart';
+import 'package:restaurant_pos_system/features/day_end/views/day_end_view.dart';
 
 class WaiterDashboardView extends StatefulWidget {
   final Function(String tableId, String tableName)? onTableSelected;
@@ -39,25 +42,86 @@ class WaiterDashboardView extends StatefulWidget {
   State<WaiterDashboardView> createState() => _WaiterDashboardViewState();
 }
 
-class _WaiterDashboardViewState extends State<WaiterDashboardView> {
+class _WaiterDashboardViewState extends State<WaiterDashboardView>
+    with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   String? _navigatingTableName;
   bool _isLocationHeaderVisible = true;
+  TableProvider? _tableProvider;
+  NavigationProvider? _navProvider;
+  int _lastObservedNavIndex = 0;
 
   bool get _isTableNavigationInProgress => _navigatingTableName != null;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // CRITICAL: Delay initialization to ensure provider is ready
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final dashboardProvider = context.read<DashboardProvider>();
       dashboardProvider.loadLocationsFromHive();
       final tableProvider = context.read<TableProvider>();
+      _tableProvider = tableProvider;
+      _navProvider = context.read<NavigationProvider>();
+      _lastObservedNavIndex = _navProvider?.currentIndex ?? 0;
+      _navProvider?.removeListener(_handleNavigationChange);
+      _navProvider?.addListener(_handleNavigationChange);
       tableProvider.setSelectedLocation(dashboardProvider.selectedLocation);
       tableProvider.initializeTables();
+      tableProvider.loadOrderChannelTypes();
       context.read<TaxProvider>().initializeTaxData();
+      try {
+        Provider.of<BillingProvider>(context, listen: false).loadPaymentModes();
+      } catch (_) {}
+      DayEndProvider.maybeOf(context)?.loadDaySummary(silent: true);
     });
+  }
+
+  void _handleNavigationChange() {
+    final nav = _navProvider;
+    final tp = _tableProvider;
+    if (nav == null || tp == null || !mounted) return;
+    final current = nav.currentIndex;
+    if (current == _lastObservedNavIndex) return;
+    _lastObservedNavIndex = current;
+    if (current == 0) {
+      tp.refreshTables(silent: true);
+      tp.startPolling();
+      DayEndProvider.maybeOf(context)?.loadDaySummary(silent: true);
+    } else {
+      tp.stopPolling();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final tp = _tableProvider;
+    if (tp == null) return;
+    switch (state) {
+      case AppLifecycleState.resumed:
+        if ((_navProvider?.currentIndex ?? 0) == 0) {
+          tp.refreshTables(silent: true);
+          tp.startPolling();
+          DayEndProvider.maybeOf(context)?.loadDaySummary(silent: true);
+        }
+        break;
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        tp.stopPolling();
+        break;
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _navProvider?.removeListener(_handleNavigationChange);
+    _tableProvider?.stopPolling();
+    super.dispose();
   }
 
   @override
@@ -159,6 +223,7 @@ class _WaiterDashboardViewState extends State<WaiterDashboardView> {
                             onMenuPressed:
                                 () => _scaffoldKey.currentState?.openDrawer(),
                             onAddOrderPressed: _handleAddOrderPressed,
+                            onSearchOrderPressed: _showRunningOrderSearchDialog,
                           ),
                           // Collapsible LocationHeader on scroll
                           ClipRect(
@@ -177,6 +242,14 @@ class _WaiterDashboardViewState extends State<WaiterDashboardView> {
                                   : const SizedBox.shrink(),
                             ),
                           ),
+                          if (tableProvider.channelTypes.length > 1)
+                            _buildChannelTabsBar(context, tableProvider),
+                          if (DayEndProvider.maybeOf(
+                                context,
+                                listen: true,
+                              )?.isDayClosed ==
+                              true)
+                            _buildDayClosedBanner(context),
                           // Pull-to-refresh for tables area with scroll listener
                           Expanded(
                             child: NotificationListener<ScrollNotification>(
@@ -254,6 +327,12 @@ class _WaiterDashboardViewState extends State<WaiterDashboardView> {
                                                             ? 'All Tables'
                                                             : dashboardProvider
                                                                 .selectedLocation,
+                                                    channelDisplayName:
+                                                        tableProvider
+                                                            .selectedChannelDisplayName,
+                                                    isTableChannel:
+                                                        tableProvider
+                                                            .isSelectedChannelTable,
                                                     onChangeLocation:
                                                         () =>
                                                             _scaffoldKey
@@ -302,14 +381,348 @@ class _WaiterDashboardViewState extends State<WaiterDashboardView> {
     );
   }
 
+  Widget _buildChannelTabsBar(
+    BuildContext context,
+    TableProvider tableProvider,
+  ) {
+    final channels = tableProvider.channelTypes;
+    final selectedLower =
+        tableProvider.selectedChannelType.trim().toLowerCase();
+
+    return Container(
+      width: double.infinity,
+      color: Colors.white,
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          children: channels.map((channel) {
+            final typeValue = (channel.orderChannelType ?? '').trim();
+            final label =
+                (channel.typeName != null && channel.typeName!.trim().isNotEmpty)
+                    ? channel.typeName!.trim()
+                    : typeValue;
+            final isSelected = typeValue.toLowerCase() == selectedLower;
+
+            return Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(20),
+                  onTap: () {
+                    HapticHelper.triggerFeedback();
+                    tableProvider.selectChannelType(typeValue);
+                  },
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 180),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 7,
+                    ),
+                    decoration: BoxDecoration(
+                      color:
+                          isSelected
+                              ? const Color(0xFF0F172A)
+                              : const Color(0xFFF1F5F9),
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(
+                        color:
+                            isSelected
+                                ? const Color(0xFF0F172A)
+                                : const Color(0xFFE2E8F0),
+                      ),
+                    ),
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color:
+                            isSelected
+                                ? Colors.white
+                                : const Color(0xFF475569),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showRunningOrderSearchDialog() async {
+    final outletId = HiveService.getOutletId();
+    if (outletId == null || outletId <= 0) {
+      _showSnackBar('No outlet selected.', Colors.red);
+      return;
+    }
+
+    final controller = TextEditingController();
+    Map<String, dynamic>? foundOrder;
+    String? statusMsg;
+    bool searching = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) {
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) {
+            Future<void> runSearch() async {
+              final q = controller.text.trim();
+              if (q.isEmpty) return;
+              setDialogState(() {
+                searching = true;
+                statusMsg = null;
+                foundOrder = null;
+              });
+              final res = await ApiService.getRunningTableSearch(
+                searchString: q,
+                outletId: outletId,
+              );
+              if (!ctx.mounted) return;
+              final data = res?['data'];
+              final dataMap =
+                  data is Map<String, dynamic>
+                      ? data
+                      : (data is Map ? Map<String, dynamic>.from(data) : null);
+              final foundId = (dataMap?['orderId'] ?? '').toString().trim();
+              setDialogState(() {
+                searching = false;
+                if (dataMap != null &&
+                    foundId.isNotEmpty &&
+                    !GuidHelper.isNullOrEmpty(foundId)) {
+                  foundOrder = dataMap;
+                } else {
+                  statusMsg = 'No running order found for "$q".';
+                }
+              });
+            }
+
+            return AlertDialog(
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(18),
+              ),
+              title: const Text('Find Running Order'),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: controller,
+                    textInputAction: TextInputAction.search,
+                    onSubmitted: (_) => runSearch(),
+                    decoration: InputDecoration(
+                      labelText: 'Guest name or token',
+                      hintText: 'Exact label (orderIdentifier)',
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      suffixIcon: IconButton(
+                        icon:
+                            searching
+                                ? const SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                )
+                                : const Icon(Icons.search_rounded),
+                        onPressed: searching ? null : runSearch,
+                      ),
+                    ),
+                  ),
+                  if (statusMsg != null) ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      statusMsg!,
+                      style: const TextStyle(color: AppColors.textSecondary),
+                    ),
+                  ],
+                  if (foundOrder != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            '${foundOrder!['channelName'] ?? 'Channel'} (${foundOrder!['channelType'] ?? ''})',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 14,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Label: ${foundOrder!['orderIdentifier'] ?? ''} · Guest: ${foundOrder!['customerName'] ?? ''}',
+                            style: const TextStyle(fontSize: 12.5),
+                          ),
+                          if ((foundOrder!['waiterName'] ?? '')
+                              .toString()
+                              .trim()
+                              .isNotEmpty)
+                            Text(
+                              'Server: ${foundOrder!['waiterName']}',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(dialogCtx).pop(),
+                  child: const Text('Close'),
+                ),
+                if (foundOrder != null)
+                  ElevatedButton(
+                    onPressed: () async {
+                      final data = foundOrder!;
+                      Navigator.of(dialogCtx).pop();
+                      final orderId = (data['orderId'] ?? '').toString();
+                      final channelId =
+                          (data['orderChannelId'] ?? '').toString();
+                      final channelName =
+                          (data['channelName'] ?? 'Order').toString();
+                      if (orderId.isEmpty || channelId.isEmpty) return;
+                      final tp = context.read<TableProvider>();
+                      final dash = context.read<DashboardProvider>();
+                      final cart = context.read<AnimatedCartProvider>();
+                      final nav = context.read<NavigationProvider>();
+                      final items = await tp.loadCartStateForOrder(orderId);
+                      if (!mounted) return;
+                      tp.setCurrentOrder(orderId);
+                      cart.importFromOrderCart(
+                        items,
+                        orderId: orderId,
+                        tableId: channelId,
+                        tableName: channelName,
+                        clearExisting: true,
+                      );
+                      nav.selectTable(
+                        channelId,
+                        channelName,
+                        dash.selectedLocation,
+                      );
+                    },
+                    child: const Text('Open Order'),
+                  ),
+              ],
+            );
+          },
+        );
+      },
+    );
+    controller.dispose();
+  }
+
+  bool _guardDayOpenForNewOrder() {
+    if (DayEndProvider.maybeOf(context)?.isDayClosed == true) {
+      _showSnackBar(DayEndProvider.dayClosedRefusalMessage, Colors.red);
+      return false;
+    }
+    return true;
+  }
+
+  Widget _buildDayClosedBanner(BuildContext context) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: const Color(0xFFF59E0B).withValues(alpha: 0.45),
+        ),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.lock_clock_rounded,
+            size: 18,
+            color: Color(0xFFB45309),
+          ),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              'Day closed — new orders, kitchen lines, and bills are disabled (open bills can still be paid).',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF92400E),
+              ),
+            ),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const DayEndView()),
+              );
+            },
+            style: TextButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+            ),
+            child: const Text(
+              'Day-End',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   /// Handle Add Order button press - NEW METHOD
   void _handleAddOrderPressed() {
+    if (!_guardDayOpenForNewOrder()) return;
+    final channelTypes = context.read<TableProvider>().channelTypes;
     showDialog(
       context: context,
       barrierColor: Colors.transparent,
       builder:
           (context) => OrderTypeSelectorDialog(
+            channelTypes: channelTypes,
             onOrderTypeSelected: _handleOrderTypeSelected,
+            onChannelSelected: _handleDynamicChannelSelected,
+          ),
+    );
+  }
+
+  void _handleDynamicChannelSelected(OrderChannelTypeData channel) {
+    final type = channel.orderChannelType?.trim();
+    if (type == null || type.isEmpty) return;
+    showDialog(
+      context: context,
+      barrierColor: Colors.transparent,
+      builder:
+          (context) => CustomerInfoDialog(
+            orderChannelType: type,
+            onBack: () {
+              Navigator.pop(context);
+              _handleAddOrderPressed();
+            },
+            onSuccess: () {
+              if (mounted) {
+                context.read<TableProvider>().refreshTables(silent: true);
+              }
+            },
           ),
     );
   }
@@ -317,7 +730,11 @@ class _WaiterDashboardViewState extends State<WaiterDashboardView> {
   /// Handle order type selection - UPDATED METHOD
   void _handleOrderTypeSelected(OrderType orderType) {
     if (orderType == OrderType.dineIn) {
-      // For dine-in, just show table selection (existing behavior)
+      // Switch to Table channel tab if another channel tab was active
+      final tableProvider = context.read<TableProvider>();
+      if (!tableProvider.isSelectedChannelTable) {
+        tableProvider.selectChannelType('Table');
+      }
       _showSnackBar('Select a table for dine-in order', Colors.blue);
     } else if (orderType == OrderType.phoneOrder ||
         orderType == OrderType.takeaway) {
@@ -498,7 +915,26 @@ class _WaiterDashboardViewState extends State<WaiterDashboardView> {
       return;
     }
 
-    // 4. Empty / Available table -> Directly trigger Occupy & Order (New Party popup)
+    // 4. Empty / Available slot
+    if (!_guardDayOpenForNewOrder()) return;
+    if (!tableProvider.isSelectedChannelTable) {
+      await showDialog(
+        context: context,
+        barrierColor: Colors.transparent,
+        builder:
+            (context) => CustomerInfoDialog(
+              orderChannelType: tableProvider.selectedChannelType,
+              orderChannelId: table.id,
+              onSuccess: () {
+                if (mounted) {
+                  tableProvider.refreshTables(silent: true);
+                }
+              },
+            ),
+      );
+      return;
+    }
+
     final party = await AddPartyDialog.show(
       context,
       tableName: table.name,
@@ -519,14 +955,20 @@ class _WaiterDashboardViewState extends State<WaiterDashboardView> {
         adults: party.adults,
         children: party.children,
         customerName: party.customerName,
+        waiterId: party.waiterId,
+        custPhoneNo: party.customerPhone,
+        customerIdUI: party.customerId,
       );
     } finally {
       _clearTableNavigationLoading();
     }
     if (!mounted) return;
     if (!success) {
+      DayEndProvider.maybeOf(
+        context,
+      )?.markDayClosedFromRefusal(tableProvider.error);
       _showSnackBar(
-        'Failed to occupy ${table.name} on server',
+        tableProvider.error ?? 'Failed to occupy ${table.name} on server',
         Colors.red,
       );
       return;
@@ -559,6 +1001,7 @@ class _WaiterDashboardViewState extends State<WaiterDashboardView> {
     TableProvider tableProvider,
   ) async {
     if (_isTableNavigationInProgress) return;
+    if (!_guardDayOpenForNewOrder()) return;
 
     await HapticHelper.triggerFeedback();
     if (!mounted) return;
@@ -580,6 +1023,9 @@ class _WaiterDashboardViewState extends State<WaiterDashboardView> {
         adults: party.adults,
         children: party.children,
         customerName: party.customerName,
+        waiterId: party.waiterId,
+        custPhoneNo: party.customerPhone,
+        customerIdUI: party.customerId,
       );
     } finally {
       _clearTableNavigationLoading();
@@ -587,7 +1033,13 @@ class _WaiterDashboardViewState extends State<WaiterDashboardView> {
 
     if (!mounted) return;
     if (!created) {
-      _showSnackBar('Failed to add party to ${table.name}', Colors.red);
+      DayEndProvider.maybeOf(
+        context,
+      )?.markDayClosedFromRefusal(tableProvider.error);
+      _showSnackBar(
+        tableProvider.error ?? 'Failed to add party to ${table.name}',
+        Colors.red,
+      );
       return;
     }
 

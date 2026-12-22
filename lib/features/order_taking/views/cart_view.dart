@@ -7,6 +7,7 @@ import '../providers/animated_cart_provider.dart';
 import 'package:restaurant_pos_system/features/menu/providers/menu_provider.dart';
 import 'package:restaurant_pos_system/features/dashboard/providers/navigation_provider.dart';
 import 'package:restaurant_pos_system/features/dashboard/providers/table_provider.dart';
+import 'package:restaurant_pos_system/data/models/create_kot_with_order_details_api_res_model.dart';
 import 'package:restaurant_pos_system/data/models/order_detail_api_response_model.dart';
 import 'package:restaurant_pos_system/data/remote/api_service.dart';
 
@@ -14,6 +15,7 @@ import 'package:restaurant_pos_system/shared/services/pdf_service.dart';
 import 'package:restaurant_pos_system/features/billing/widgets/generate_bill_summary_dialog.dart';
 import 'package:restaurant_pos_system/features/billing/providers/billing_provider.dart';
 import 'package:restaurant_pos_system/features/billing/providers/tax_provider.dart';
+import 'package:restaurant_pos_system/features/day_end/providers/day_end_provider.dart';
 import 'package:restaurant_pos_system/features/payment/views/payment_view.dart';
 import 'package:restaurant_pos_system/data/models/restaurant_table.dart';
 import '../widgets/cart_header.dart';
@@ -62,14 +64,24 @@ class _CartViewState extends State<CartView> {
   /// Guards against a second KOT submission while one is still running — a
   /// double tap would otherwise send the same items to the kitchen twice.
   bool _kotInFlight = false;
+  bool _lastKotTimedOut = false;
 
-  /// True only for a real seated table — Phone/Takeaway carts pass their
-  /// order type ('PhoneOrder' / 'Takeaway') through the same `tableId` slot
-  /// as a sentinel, so `widget.tableId != null` alone can't tell them apart
-  /// from a table order (see main_navigation.dart's CartView construction).
-  bool get _isTableOrder =>
-      widget.tableId != null &&
-      !['PhoneOrder', 'Takeaway'].contains(widget.tableId);
+  /// True only for a real seated table — non-table orders ('PhoneOrder',
+  /// 'Takeaway', 'Delivery', etc.) pass their order type through `widget.tableId`
+  /// as a sentinel, so `widget.tableId != null` alone cannot distinguish them.
+  bool get _isTableOrder {
+    if (widget.tableId == null) return false;
+    String? activeOrderType;
+    try {
+      activeOrderType =
+          Provider.of<NavigationProvider>(context, listen: false)
+              .selectedOrderType;
+    } catch (_) {}
+    return !NavigationProvider.isNonTableChannelSentinel(
+      widget.tableId,
+      activeOrderType: activeOrderType,
+    );
+  }
 
   @override
   void initState() {
@@ -336,6 +348,13 @@ class _CartViewState extends State<CartView> {
                             children: [
                               // Show billed banner if already billed
                               if (isBilled) _buildBilledBanner(),
+                              if ((DayEndProvider.maybeOf(
+                                        context,
+                                        listen: true,
+                                      )?.isDayClosed ??
+                                      false) &&
+                                  !isBilled)
+                                _buildDayClosedBanner(),
 
                               // Show KOT generated items section (from both local and server)
                               if (hasKotItems)
@@ -357,6 +376,8 @@ class _CartViewState extends State<CartView> {
                             child: CartFooter(
                               subtotal: cartProvider.totalAmount,
                               isBilled: isBilled,
+                              isKotNeeded: HiveService.isKotNeeded(),
+                              isSubmitting: _kotInFlight,
                               onProceedToPayment:
                                   () => _navigateToPaymentFromCart(
                                     cartProvider,
@@ -368,7 +389,20 @@ class _CartViewState extends State<CartView> {
                                   !hasNewItems, // KOT generated and no new items
                               onGenerateKOT:
                                   hasNewItems
-                                      ? () => _generateKOT(cartProvider)
+                                      ? () {
+                                        if (DayEndProvider.maybeOf(
+                                              context,
+                                            )?.isDayClosed ==
+                                            true) {
+                                          AppSnackBar.showError(
+                                            context,
+                                            DayEndProvider
+                                                .dayClosedRefusalMessage,
+                                          );
+                                          return;
+                                        }
+                                        _generateKOT(cartProvider);
+                                      }
                                       : () {},
                               onSendToKitchen:
                                   () => _sendToKitchen(cartProvider),
@@ -429,9 +463,15 @@ class _CartViewState extends State<CartView> {
     for (final serverItem in serverKotItems) {
       final alreadyInLocal = displayKotItems.any(
         (local) =>
-            local.id == serverItem.productId &&
-            local.quantity == (serverItem.productQty ?? 1) &&
-            local.kotNumber == serverItem.kotNo,
+            (local.orderDetailId != null &&
+                serverItem.orderDetailId != null &&
+                GuidHelper.areEqual(
+                  local.orderDetailId,
+                  serverItem.orderDetailId,
+                )) ||
+            (local.id == serverItem.productId &&
+                local.quantity == (serverItem.productQty ?? 1) &&
+                local.kotNumber == serverItem.kotNo),
       );
       if (!alreadyInLocal) {
         String img = serverItem.imageThumbUrl ?? serverItem.imageUrl ?? '';
@@ -450,6 +490,11 @@ class _CartViewState extends State<CartView> {
             tableName: widget.tableName ?? '',
             imageUrl: img.isNotEmpty ? img : null,
             specialNotes: serverItem.instruction,
+            orderDetailId: serverItem.orderDetailId,
+            parentOrderDetailId: serverItem.parentOrderDetailId,
+            lineType: serverItem.lineType ?? 'Item',
+            sizeName: serverItem.sizeName,
+            orderStatusId: serverItem.orderStatusId,
             isKotGenerated: true,
             kotNumber: serverItem.kotNo,
           ),
@@ -457,7 +502,8 @@ class _CartViewState extends State<CartView> {
       }
     }
 
-    // Group items into separate unified boxes by the actual API KOT number
+    // Group items into separate unified boxes by the actual API KOT number,
+    // keeping child add-on rows ordered directly beneath their parent dish.
     final Map<String, List<CartItem>> kotGroups = {};
     for (final item in displayKotItems) {
       final rawKey =
@@ -467,15 +513,45 @@ class _CartViewState extends State<CartView> {
       kotGroups.putIfAbsent(rawKey, () => []).add(item);
     }
 
+    List<CartItem> orderGroupItems(List<CartItem> raw) {
+      final parentIds = {
+        for (final i in raw)
+          if (!i.isAddOnLine && (i.orderDetailId ?? '').trim().isNotEmpty)
+            i.orderDetailId!.trim(),
+      };
+      final Map<String, List<CartItem>> childrenByParent = {};
+      for (final i in raw) {
+        final pid = (i.parentOrderDetailId ?? '').trim();
+        if (i.isAddOnLine && pid.isNotEmpty && parentIds.contains(pid)) {
+          childrenByParent.putIfAbsent(pid, () => []).add(i);
+        }
+      }
+      if (childrenByParent.isEmpty) return raw;
+      final List<CartItem> sorted = [];
+      for (final i in raw) {
+        final pid = (i.parentOrderDetailId ?? '').trim();
+        if (i.isAddOnLine && pid.isNotEmpty && parentIds.contains(pid)) {
+          continue;
+        }
+        sorted.add(i);
+        final id = (i.orderDetailId ?? '').trim();
+        if (id.isNotEmpty && childrenByParent.containsKey(id)) {
+          sorted.addAll(childrenByParent[id]!);
+        }
+      }
+      return sorted;
+    }
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: kotGroups.entries.map((entry) {
           final kotKey = entry.key;
-          final groupItems = entry.value;
-          final groupCount =
-              groupItems.fold<int>(0, (sum, i) => sum + i.quantity);
+          final groupItems = orderGroupItems(entry.value);
+          final groupCount = groupItems
+              .where((i) => !i.isAddOnLine && !i.isCancelled)
+              .fold<int>(0, (sum, i) => sum + i.quantity);
           final title = _formatKotTitle(kotKey);
 
           // Resolve whole-KOT note for this combined box
@@ -549,10 +625,39 @@ class _CartViewState extends State<CartView> {
       _showKotItemInfo(item);
       return;
     }
+    final isServerLine =
+        item.orderDetailId != null && item.orderDetailId!.trim().isNotEmpty;
+    final tableProvider = context.read<TableProvider>();
+    final orderProvider = context.read<OrderProvider>();
+    final activeOrderId =
+        _isTableOrder ? tableProvider.currentOrderId : orderProvider.createdOrderId;
+
     showDialog(
       context: context,
       barrierColor: Colors.transparent,
-      builder: (context) => EditItemDialog(item: item),
+      builder:
+          (context) => EditItemDialog(
+            item: item,
+            orderId: isServerLine ? activeOrderId : null,
+            onServerUpdated:
+                (isServerLine &&
+                        activeOrderId != null &&
+                        activeOrderId.isNotEmpty)
+                    ? () async {
+                      final cartProvider = context.read<AnimatedCartProvider>();
+                      final serverItems = await tableProvider
+                          .loadCartStateForOrder(activeOrderId);
+                      if (!mounted) return;
+                      cartProvider.importFromOrderCart(
+                        serverItems,
+                        orderId: activeOrderId,
+                        tableId: widget.tableId ?? '',
+                        tableName: widget.tableName ?? '',
+                        clearExisting: true,
+                      );
+                    }
+                    : null,
+          ),
     );
   }
 
@@ -684,7 +789,7 @@ class _CartViewState extends State<CartView> {
       debugPrint('[cart] KOT submission already in flight - ignoring');
       return;
     }
-    _kotInFlight = true;
+    setState(() => _kotInFlight = true);
     try {
       final newItems = cartProvider.newItems.values.toList();
 
@@ -699,13 +804,17 @@ class _CartViewState extends State<CartView> {
       // KOT-wise note is provided via the collapsible bar above Generate KOT.
       // Clicking Generate KOT directly generates KOT without showing a blocking popup dialog.
       final kotNote = _currentKotNote.trim();
+      final bool kotNeeded = HiveService.isKotNeeded();
 
       showDialog(
         context: context,
         barrierDismissible: false,
         builder:
             (_) => _PremiumLoaderDialog(
-              message: 'Generating KOT for ${newItems.length} new items...',
+              message:
+                  kotNeeded
+                      ? 'Generating KOT for ${newItems.length} new items...'
+                      : 'Saving ${newItems.length} new items...',
             ),
       );
 
@@ -751,78 +860,89 @@ class _CartViewState extends State<CartView> {
         debugPrint('================================');
       }
 
-      // Convert ONLY new items to match Postman format exactly
-      final newItemsData =
-          newItems.map((item) {
-            return <String, dynamic>{
-              'id': item.id,
-              'name': item.name,
-              'categoryId': item.categoryId ?? '',
-              'categoryName': item.categoryName ?? '',
-              'price': item.price,
-              'quantity': item.quantity,
-              'specialNotes': item.specialNotes ?? '',
-              'discountPercentage': item.discountPercentage ?? 0,
-              'uom': item.uom ?? 'Plate',
-            };
-          }).toList();
-
-      if (kDebugMode) {
-        debugPrint('=== New Items Data for KOT ===');
-        debugPrint('Items count: ${newItemsData.length}');
-        debugPrint('Sample item structure (should match Postman):');
-        if (newItemsData.isNotEmpty) {
-          debugPrint(newItemsData.first.toString());
-        }
-        debugPrint('Full data: $newItemsData');
-        debugPrint('===============================');
-      }
-
-      // Use the proper order map format from AnimatedCartProvider
-      final kotPayload = cartProvider.buildNewItemsOrderMap(
-        orderId: backendOrderId,
-        kotNote: kotNote,
+      final List<Map<String, dynamic>> orderLines =
+          cartProvider.buildNewOrderLinesPayload();
+      final bool hasServerPendingLines = newItems.any(
+        (i) => !i.isCancelled && (i.orderDetailId ?? '').trim().isNotEmpty,
       );
 
-      if (kDebugMode) {
-        debugPrint('KOT Payload: $kotPayload');
+      if (!kotNeeded && orderLines.isEmpty) {
+        Navigator.of(context).pop();
+        AppSnackBar.showInfo(context, 'Nothing new to save.');
+        return;
       }
 
-      // On a retry, find out whether the previous attempt already saved these
-      // lines. If the server is holding at least as many un-KOT'd lines as we
-      // are about to send, they landed — fire the KOT alone rather than
-      // inserting duplicates.
-      bool itemsAlreadyOnServer = false;
-      if (isRetry) {
-        final unKotdCount = await ApiService.countUnKotdOrderLines(
-          orderId: backendOrderId,
+      if (kotNeeded && orderLines.isEmpty && !hasServerPendingLines) {
+        Navigator.of(context).pop();
+        AppSnackBar.showWarning(
+          context,
+          AppStrings.orderTaking.noNewItemsForKot,
         );
-        itemsAlreadyOnServer =
-            unKotdCount != null && unKotdCount >= newItemsData.length;
-        debugPrint(
-          '[cart] KOT retry - un-KOT\'d lines on server: $unKotdCount, '
-          'sending ${newItemsData.length} -> '
-          '${itemsAlreadyOnServer ? "KOT only" : "full resend"}',
-        );
+        return;
       }
 
-      // Use the existing order ID from backend (table selection)
-      final kotResponse =
-          itemsAlreadyOnServer
-              ? await ApiService.createKotWithoutBatch(
-                outletId: HiveService.getOutletId() ?? 0,
-                orderId: backendOrderId,
-                kotNote: kotNote,
-              )
-              : await orderProvider.createKotWithOrderDetails(
-                userId: HiveService.getUserId() ?? "",
-                outletId:
-                    HiveService.getOutletId() ??
-                    0, // No fallback - validation will catch this
-                orderId: backendOrderId,
-                kotNote: kotNote,
-                cartItems: newItemsData,
-              );
+      CreateKotWithOrderDetailsApiResModel? kotResponse;
+      final bool sendEmptyLines =
+          orderLines.isEmpty || (kotNeeded && _lastKotTimedOut && isRetry) ||
+          (kotNeeded &&
+              isRetry &&
+              (await ApiService.countUnKotdOrderLines(
+                        orderId: backendOrderId,
+                      ) ??
+                      0) >=
+                  orderLines.length);
+
+      if (sendEmptyLines) {
+        kotResponse =
+            kotNeeded
+                ? await orderProvider.createKotWithOrderLines(
+                  orderId: backendOrderId,
+                  lines: const <Map<String, dynamic>>[],
+                  kotNote: kotNote,
+                )
+                : await orderProvider.saveOrderLines(
+                  orderId: backendOrderId,
+                  lines: const <Map<String, dynamic>>[],
+                );
+      } else {
+        // Server enforces at most 50 dish lines per SaveOrderLines /
+        // CreateKotWithOrderLines request.
+        const int maxLinesPerBatch = 50;
+        for (
+          int start = 0;
+          start < orderLines.length;
+          start += maxLinesPerBatch
+        ) {
+          final end =
+              (start + maxLinesPerBatch < orderLines.length)
+                  ? start + maxLinesPerBatch
+                  : orderLines.length;
+          final batch = orderLines.sublist(start, end);
+          final isLastBatch = end == orderLines.length;
+
+          kotResponse =
+              (kotNeeded && isLastBatch)
+                  ? await orderProvider.createKotWithOrderLines(
+                    orderId: backendOrderId,
+                    lines: batch,
+                    kotNote: kotNote,
+                  )
+                  : await orderProvider.saveOrderLines(
+                    orderId: backendOrderId,
+                    lines: batch,
+                  );
+
+          if (kotResponse == null || kotResponse.isSuccess != true) {
+            break;
+          }
+        }
+      }
+
+      if (kotResponse == null) {
+        _lastKotTimedOut = true;
+      } else if (kotResponse.isSuccess == true) {
+        _lastKotTimedOut = false;
+      }
 
       if (!mounted) return;
       Navigator.of(context).pop();
@@ -875,7 +995,32 @@ class _CartViewState extends State<CartView> {
           }
         }
 
-        // Mark the new items as KOT generated with the actual API KOT number
+        // Build KOT printable items from authoritative server kotDetail.itemList
+        // (includes indented add-on lines) falling back to local newItems.
+        final List<CartItem> kotPrintItems =
+            (kotDetail?.itemList != null && kotDetail!.itemList!.isNotEmpty)
+                ? kotDetail.itemList!
+                    .map(
+                      (kItem) => CartItem(
+                        id: kItem.orderDetailId ?? '',
+                        name: kItem.itemName ?? '',
+                        price: 0,
+                        quantity: (kItem.itemQty ?? 1).toInt(),
+                        tableId: widget.tableId ?? '',
+                        tableName: kotDetail.channelName ?? widget.tableName ?? '',
+                        specialNotes: kItem.itemNote,
+                        uom: kItem.uom,
+                        orderDetailId: kItem.orderDetailId,
+                        parentOrderDetailId: kItem.parentOrderDetailId,
+                        lineType: kItem.lineType ?? 'Item',
+                        isKotGenerated: true,
+                        kotNumber: apiKotNumber,
+                      ),
+                    )
+                    .toList()
+                : newItems;
+
+        // Mark local pending items KOT'd, then reload authoritative lines from getOrderDetailById
         final newItemCartKeys = cartProvider.newItems.keys.toList();
         cartProvider.markItemsAsKotGenerated(
           newItemCartKeys,
@@ -883,10 +1028,22 @@ class _CartViewState extends State<CartView> {
           kotNote: kotNote,
         );
 
+        final tableProvider = context.read<TableProvider>();
+        // Reload authoritative server order lines (with prices, orderDetailIds & indented add-ons)
+        final serverItems = await tableProvider.loadCartStateForOrder(backendOrderId);
+        if (!mounted) return;
+        if (serverItems.isNotEmpty) {
+          cartProvider.importFromOrderCart(
+            serverItems,
+            orderId: backendOrderId,
+            tableId: widget.tableId ?? '',
+            tableName: widget.tableName ?? '',
+            clearExisting: true,
+          );
+        }
+
         // Update table status to KOT Generated (for table orders only)
-        if (widget.tableId != null &&
-            !['PhoneOrder', 'Takeaway'].contains(widget.tableId)) {
-          final tableProvider = context.read<TableProvider>();
+        if (_isTableOrder && widget.tableId != null) {
           tableProvider.updateTableStatus(widget.tableId!, 'kotGenerated');
           await tableProvider.refreshTables();
           if (!mounted) return;
@@ -915,55 +1072,61 @@ class _CartViewState extends State<CartView> {
           _currentKotNote = '';
         });
 
-        // Generate PDF KOT for the new items only, all fields dynamic from API
-        final kotBytes = await PDFService.generateKOT(
-          items: newItems,
-          tableId: kotDetail?.orderId ?? newItems.first.tableId,
-          tableName: kotDetail?.channelName ?? newItems.first.tableName,
-          orderNumber: kotDetail?.orderNo ?? orderNumber,
-          orderTime: DateTime.now(),
-          kotNo: apiKotNumber,
-          waiterName: kotDetail?.waiterName ?? 'Unknown',
-          // The whole-ticket note collected above — it was already being
-          // saved to KOTHead.KOTNote via kotNote: on the create call, but
-          // never made it into this preview PDF.
-          specialNotes: kotNote,
-        );
-
-        // Show KOT PDF viewer dialog
-        if (mounted) {
-          KOTPDFViewerDialog.show(
-            context,
-            pdfBytes: kotBytes,
-            kotNumber: apiKotNumber,
-            fileName: 'KOT_$apiKotNumber.pdf',
+        // Generate PDF KOT with server items (dish + indented add-ons) when
+        // KOT creation is enabled.
+        if (kotNeeded && kotDetail != null) {
+          final kotBytes = await PDFService.generateKOT(
+            items: kotPrintItems,
+            tableId: kotDetail.orderId ?? newItems.first.tableId,
+            tableName: kotDetail.channelName ?? newItems.first.tableName,
+            orderNumber: kotDetail.orderNo ?? orderNumber,
+            orderTime: DateTime.now(),
+            kotNo: apiKotNumber,
+            waiterName: kotDetail.waiterName ?? 'Unknown',
+            specialNotes: kotNote,
           );
+
+          // Show KOT PDF viewer dialog
+          if (mounted) {
+            KOTPDFViewerDialog.show(
+              context,
+              pdfBytes: kotBytes,
+              kotNumber: apiKotNumber,
+              fileName: 'KOT_$apiKotNumber.pdf',
+            );
+          }
+        } else if (mounted) {
+          AppSnackBar.showSuccess(context, 'Order lines saved.');
         }
 
         // Also show a brief success message
         // Removed green SnackBar per request: KOT generation success message
       } else {
         if (!mounted) return;
-        // Enhanced error handling with backend context
-        String errorMessage = 'Backend server error (HTTP 500)';
+
+        final bool isBusinessRefusal =
+            kotResponse != null &&
+            kotResponse.isSuccess != true &&
+            (kotResponse.statusCode == null || kotResponse.statusCode! < 500);
+
+        String errorMessage = 'Something went wrong. Please try again.';
         String detailedMessage =
-            'The server encountered an internal error while processing the KOT request.';
+            'The server could not process this request right now.';
 
         if (kotResponse != null) {
-          if (kotResponse.message != null && kotResponse.message!.isNotEmpty) {
-            errorMessage = kotResponse.message!;
+          if (kotResponse.message != null &&
+              kotResponse.message!.trim().isNotEmpty) {
+            errorMessage = kotResponse.message!.trim();
           } else if (kotResponse.data?.response != null &&
-              kotResponse.data!.response!.isNotEmpty) {
-            errorMessage = kotResponse.data!.response!;
+              kotResponse.data!.response!.trim().isNotEmpty) {
+            errorMessage = kotResponse.data!.response!.trim();
           }
 
-          if (kotResponse.statusCode != null) {
+          DayEndProvider.maybeOf(context)?.markDayClosedFromRefusal(errorMessage);
+
+          if (!isBusinessRefusal && kotResponse.statusCode != null) {
             detailedMessage =
                 'Server returned status code: ${kotResponse.statusCode}';
-            if (kotResponse.statusCode == 500) {
-              detailedMessage +=
-                  '\n\nThis suggests a backend database or logic issue. The Order No. and items are valid, but the server cannot process the KOT creation.';
-            }
           }
 
           if (kDebugMode) {
@@ -972,81 +1135,97 @@ class _CartViewState extends State<CartView> {
             debugPrint('Is Success: ${kotResponse.isSuccess}');
             debugPrint('Message: ${kotResponse.message}');
             debugPrint('Data Response: ${kotResponse.data?.response}');
-            debugPrint('Full Response: ${kotResponse.toJson()}');
             debugPrint('Order ID used: $backendOrderId');
             debugPrint('===========================');
           }
         } else {
           errorMessage = 'No response from server';
           detailedMessage =
-              'The KOT creation request returned no response. This may indicate a network issue or server timeout.';
+              'The request returned no response. This may indicate a network issue or server timeout.';
         }
 
-        // Show detailed error dialog instead of just snackbar
-        showDialog(
-          context: context,
-          builder:
-              (context) => AlertDialog(
-                title: Row(
-                  children: [
-                    const Icon(Icons.error, color: Colors.red),
-                    const SizedBox(width: 8),
-                    Text(AppStrings.orderTaking.kotCreationFailed),
+        if (isBusinessRefusal) {
+          showDialog(
+            context: context,
+            builder:
+                (dialogContext) => AlertDialog(
+                  title: Row(
+                    children: [
+                      const Icon(Icons.error_outline, color: Colors.red),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          kotNeeded
+                              ? 'Cannot Send to Kitchen'
+                              : 'Cannot Save Order',
+                        ),
+                      ),
+                    ],
+                  ),
+                  content: Text(errorMessage),
+                  actions: [
+                    ElevatedButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                      child: const Text(AppStrings.ok),
+                    ),
                   ],
                 ),
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Error: $errorMessage',
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    const SizedBox(height: 12),
-                    Text(detailedMessage),
-                    const SizedBox(height: 12),
-                    const Text(
-                      'Possible Solutions:',
-                      style: TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    const Text(
-                      '• Try generating the KOT again in a few moments',
-                    ),
-                    Text(AppStrings.orderTaking.checkItemsInCart),
-                    Text(AppStrings.orderTaking.contactSupport),
-                    if (kDebugMode) ...[
+          );
+        } else {
+          showDialog(
+            context: context,
+            builder:
+                (dialogContext) => AlertDialog(
+                  title: Row(
+                    children: [
+                      const Icon(Icons.error, color: Colors.red),
+                      const SizedBox(width: 8),
+                      Text(AppStrings.orderTaking.kotCreationFailed),
+                    ],
+                  ),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Error: $errorMessage',
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(detailedMessage),
                       const SizedBox(height: 12),
                       const Text(
-                        'Debug Info:',
+                        'Possible Solutions:',
                         style: TextStyle(fontWeight: FontWeight.bold),
                       ),
-                      Text('Order No.: $backendOrderId'),
-                      Text('Items Count: ${newItems.length}'),
-                      Text('User ID: ${HiveService.getUserId()}'),
-                      Text('Outlet ID: ${HiveService.getOutletId()}'),
+                      const Text(
+                        '• Try generating the KOT again in a few moments',
+                      ),
+                      Text(AppStrings.orderTaking.checkItemsInCart),
+                      Text(AppStrings.orderTaking.contactSupport),
                     ],
+                  ),
+                  actions: [
+                    TextButton(
+                      onPressed: () => Navigator.of(dialogContext).pop(),
+                      child: const Text(AppStrings.ok),
+                    ),
+                    ElevatedButton(
+                      onPressed: () {
+                        Navigator.of(dialogContext).pop();
+                        // Retry, reconciling against whatever the failed attempt
+                        // already persisted so items are not duplicated.
+                        _generateKOT(cartProvider, isRetry: true);
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.orange,
+                      ),
+                      child: const Text(AppStrings.retry),
+                    ),
                   ],
                 ),
-                actions: [
-                  TextButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    child: const Text(AppStrings.ok),
-                  ),
-                  ElevatedButton(
-                    onPressed: () {
-                      Navigator.of(context).pop();
-                      // Retry, reconciling against whatever the failed attempt
-                      // already persisted so items are not duplicated.
-                      _generateKOT(cartProvider, isRetry: true);
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: Colors.orange,
-                    ),
-                    child: const Text(AppStrings.retry),
-                  ),
-                ],
-              ),
-        );
+          );
+        }
       }
     } catch (e, stackTrace) {
       if (mounted) {
@@ -1066,7 +1245,11 @@ class _CartViewState extends State<CartView> {
         );
       }
     } finally {
-      _kotInFlight = false;
+      if (mounted) {
+        setState(() => _kotInFlight = false);
+      } else {
+        _kotInFlight = false;
+      }
     }
   }
 
@@ -1217,6 +1400,11 @@ class _CartViewState extends State<CartView> {
 
   // Navigate to Billing Page logic here
   void _navigateToBillingPage(AnimatedCartProvider cartProvider) {
+    if (DayEndProvider.maybeOf(context)?.isDayClosed == true) {
+      AppSnackBar.showError(context, DayEndProvider.dayClosedRefusalMessage);
+      return;
+    }
+
     // Check if all items have been KOT'd
     if (!cartProvider.canProceedToBilling) {
       AppSnackBar.showWarning(
@@ -1261,6 +1449,36 @@ class _CartViewState extends State<CartView> {
         navProvider.clearTableSelection();
         navProvider.navigateToTables();
       },
+    );
+  }
+
+  Widget _buildDayClosedBanner() {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: const Color(0xFFF59E0B).withValues(alpha: 0.45),
+        ),
+      ),
+      child: const Row(
+        children: [
+          Icon(Icons.lock_clock_rounded, color: Color(0xFFB45309), size: 18),
+          SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Day closed — new kitchen lines and bills are disabled for today.',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF92400E),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 

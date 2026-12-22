@@ -123,7 +123,7 @@ class PDFService {
                 ),
               ),
               _kotDashedLine(),
-              for (final item in items)
+              for (final item in items.where((i) => !i.isCancelled))
                 _kotItemCard(item),
 
               pw.SizedBox(height: 4),
@@ -415,9 +415,22 @@ class PDFService {
                 final index = entry.key;
                 final item = entry.value;
                 final itemTotal = item.price * item.quantity;
+                bool isAddOn = false;
+                try {
+                  isAddOn = (item as dynamic).isAddOnLine == true;
+                } catch (_) {}
+                final displayName =
+                    isAddOn && !item.name.trim().startsWith('+')
+                        ? '+ ${item.name}'
+                        : item.name;
 
                 return pw.Container(
-                  padding: const pw.EdgeInsets.all(10),
+                  padding: pw.EdgeInsets.fromLTRB(
+                    isAddOn ? 22 : 10,
+                    isAddOn ? 6 : 10,
+                    10,
+                    isAddOn ? 6 : 10,
+                  ),
                   decoration: pw.BoxDecoration(
                     color: index % 2 == 0 ? PdfColors.grey50 : PdfColors.white,
                   ),
@@ -429,36 +442,45 @@ class PDFService {
                           crossAxisAlignment: pw.CrossAxisAlignment.start,
                           children: [
                             pw.Text(
-                              item.name,
-                              style: const pw.TextStyle(
-                                fontWeight: pw.FontWeight.bold,
+                              displayName,
+                              style: pw.TextStyle(
+                                fontSize: isAddOn ? 9.5 : 10.5,
+                                fontWeight:
+                                    isAddOn
+                                        ? pw.FontWeight.normal
+                                        : pw.FontWeight.bold,
+                                color:
+                                    isAddOn
+                                        ? PdfColors.grey700
+                                        : PdfColors.black,
                               ),
                             ),
-                            pw.Container(
-                              margin: const pw.EdgeInsets.only(top: 2),
-                              padding: const pw.EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: pw.BoxDecoration(
-                                color:
-                                    _isVeg(item.name)
-                                        ? PdfColors.green100
-                                        : PdfColors.red100,
-                                borderRadius: pw.BorderRadius.circular(8),
-                              ),
-                              child: pw.Text(
-                                _isVeg(item.name) ? "VEG" : "NON-VEG",
-                                style: pw.TextStyle(
-                                  fontSize: 8,
+                            if (!isAddOn)
+                              pw.Container(
+                                margin: const pw.EdgeInsets.only(top: 2),
+                                padding: const pw.EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: pw.BoxDecoration(
                                   color:
                                       _isVeg(item.name)
-                                          ? PdfColors.green
-                                          : PdfColors.red,
-                                  fontWeight: pw.FontWeight.bold,
+                                          ? PdfColors.green100
+                                          : PdfColors.red100,
+                                  borderRadius: pw.BorderRadius.circular(8),
+                                ),
+                                child: pw.Text(
+                                  _isVeg(item.name) ? "VEG" : "NON-VEG",
+                                  style: pw.TextStyle(
+                                    fontSize: 8,
+                                    color:
+                                        _isVeg(item.name)
+                                            ? PdfColors.green
+                                            : PdfColors.red,
+                                    fontWeight: pw.FontWeight.bold,
+                                  ),
                                 ),
                               ),
-                            ),
                             // |  ADD special notes for each item
                             if (item.specialNotes != null &&
                                 item.specialNotes!.isNotEmpty)
@@ -1496,17 +1518,26 @@ class PDFService {
     final int quantity = item.quantity;
     final double amount = price * quantity;
     final cleanName = removeEmojis((item.name as String)).trim();
+    bool isAddOn = false;
+    try {
+      isAddOn = (item as dynamic).isAddOnLine == true;
+    } catch (_) {}
+    final displayName =
+        isAddOn && !cleanName.startsWith('+') ? '+ $cleanName' : cleanName;
 
     return pw.Padding(
-      padding: const pw.EdgeInsets.symmetric(vertical: 3),
+      padding: pw.EdgeInsets.fromLTRB(isAddOn ? 8 : 0, 2.5, 0, 2.5),
       child: pw.Row(
         crossAxisAlignment: pw.CrossAxisAlignment.start,
         children: [
           pw.Expanded(
             flex: 5,
             child: pw.Text(
-              cleanName,
-              style: const pw.TextStyle(fontSize: 8.5),
+              displayName,
+              style: pw.TextStyle(
+                fontSize: isAddOn ? 7.8 : 8.5,
+                color: isAddOn ? PdfColors.grey700 : PdfColors.black,
+              ),
             ),
           ),
           pw.SizedBox(
@@ -1514,7 +1545,10 @@ class PDFService {
             child: pw.Text(
               '$quantity',
               textAlign: pw.TextAlign.center,
-              style: const pw.TextStyle(fontSize: 8.5),
+              style: pw.TextStyle(
+                fontSize: isAddOn ? 7.8 : 8.5,
+                color: isAddOn ? PdfColors.grey700 : PdfColors.black,
+              ),
             ),
           ),
           pw.SizedBox(
@@ -1522,7 +1556,10 @@ class PDFService {
             child: pw.Text(
               price.toStringAsFixed(2),
               textAlign: pw.TextAlign.right,
-              style: const pw.TextStyle(fontSize: 8.5),
+              style: pw.TextStyle(
+                fontSize: isAddOn ? 7.8 : 8.5,
+                color: isAddOn ? PdfColors.grey700 : PdfColors.black,
+              ),
             ),
           ),
           pw.SizedBox(
@@ -1530,9 +1567,11 @@ class PDFService {
             child: pw.Text(
               amount.toStringAsFixed(2),
               textAlign: pw.TextAlign.right,
-              style: const pw.TextStyle(
-                fontSize: 8.5,
-                fontWeight: pw.FontWeight.bold,
+              style: pw.TextStyle(
+                fontSize: isAddOn ? 7.8 : 8.5,
+                fontWeight:
+                    isAddOn ? pw.FontWeight.normal : pw.FontWeight.bold,
+                color: isAddOn ? PdfColors.grey700 : PdfColors.black,
               ),
             ),
           ),
@@ -1554,12 +1593,21 @@ class PDFService {
     }
 
     final rawName = item.name.trim().isNotEmpty ? item.name.trim() : 'ITEM';
-    final itemName = removeEmojis(rawName).toUpperCase();
+    final cleanName = removeEmojis(rawName).toUpperCase();
+    final itemName =
+        item.isAddOnLine && !cleanName.startsWith('+')
+            ? '+ $cleanName'
+            : cleanName;
 
     return pw.Column(
+      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
       children: [
         pw.Padding(
-          padding: const pw.EdgeInsets.symmetric(vertical: 8),
+          padding: pw.EdgeInsets.only(
+            top: item.isAddOnLine ? 4 : 8,
+            bottom: item.addOns.isNotEmpty ? 4 : 8,
+            left: item.isAddOnLine ? 12 : 0,
+          ),
           child: pw.Row(
             crossAxisAlignment: pw.CrossAxisAlignment.start,
             children: [
@@ -1568,10 +1616,13 @@ class PDFService {
                 alignment: pw.Alignment.centerLeft,
                 child: pw.Text(
                   '${item.quantity}x',
-                  style: const pw.TextStyle(
-                    fontSize: 9,
+                  style: pw.TextStyle(
+                    fontSize: item.isAddOnLine ? 8 : 9,
                     color: PdfColors.grey800,
-                    fontWeight: pw.FontWeight.bold,
+                    fontWeight:
+                        item.isAddOnLine
+                            ? pw.FontWeight.normal
+                            : pw.FontWeight.bold,
                   ),
                 ),
               ),
@@ -1581,8 +1632,8 @@ class PDFService {
                 flex: 6,
                 child: pw.Text(
                   itemName,
-                  style: const pw.TextStyle(
-                    fontSize: 9,
+                  style: pw.TextStyle(
+                    fontSize: item.isAddOnLine ? 8.5 : 9,
                     fontWeight: pw.FontWeight.normal,
                   ),
                 ),
@@ -1601,6 +1652,36 @@ class PDFService {
             ],
           ),
         ),
+        for (final addOn in item.addOns)
+          pw.Padding(
+            padding: const pw.EdgeInsets.only(left: 12, bottom: 4),
+            child: pw.Row(
+              crossAxisAlignment: pw.CrossAxisAlignment.start,
+              children: [
+                pw.Container(
+                  width: 24,
+                  alignment: pw.Alignment.centerLeft,
+                  child: pw.Text(
+                    '${item.quantity}x',
+                    style: const pw.TextStyle(
+                      fontSize: 8,
+                      color: PdfColors.grey700,
+                    ),
+                  ),
+                ),
+                pw.SizedBox(width: 8),
+                pw.Expanded(
+                  child: pw.Text(
+                    '+ ${removeEmojis(addOn.optionName).toUpperCase()}',
+                    style: const pw.TextStyle(
+                      fontSize: 8.5,
+                      color: PdfColors.grey800,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         // Dashed line separating every row
         _kotDashedLine(),
       ],

@@ -14,8 +14,10 @@ import 'package:restaurant_pos_system/data/models/order_detail_api_response_mode
 import 'package:restaurant_pos_system/data/models/pending_bill.dart';
 import 'package:restaurant_pos_system/data/remote/api_service.dart';
 import 'package:restaurant_pos_system/features/billing/widgets/bill_pdf_viewer_dialog.dart';
+import 'package:restaurant_pos_system/features/dashboard/providers/table_provider.dart';
 import 'package:restaurant_pos_system/features/order_taking/providers/animated_cart_provider.dart';
 import 'package:restaurant_pos_system/features/order_taking/views/cart_view.dart';
+import 'package:restaurant_pos_system/features/order_taking/widgets/edit_item_dialog.dart';
 import 'package:restaurant_pos_system/features/payment/views/payment_view.dart';
 import 'package:restaurant_pos_system/shared/services/pdf_service.dart';
 import 'package:restaurant_pos_system/shared/widgets/layout/premium_refresh_indicator.dart';
@@ -86,6 +88,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
       final list = _detailModel!.data!.first.orderDetailList!;
       double s = 0.0;
       for (final d in list) {
+        if (d.isCancelled) continue;
         s += (d.totPrice ?? 0).toDouble();
       }
       return s;
@@ -736,6 +739,14 @@ class _OrderDetailViewState extends State<OrderDetailView>
                   quantity: o.orderQty.round() > 0 ? o.orderQty.round() : 1,
                   tableId: '',
                   tableName: '',
+                  uom: o.uom.isNotEmpty ? o.uom : null,
+                  sizeName: o.sizeName,
+                  orderDetailId: o.orderDetailId,
+                  parentOrderDetailId: o.parentOrderDetailId,
+                  lineType:
+                      (o.lineType != null && o.lineType!.trim().isNotEmpty)
+                          ? o.lineType!.trim()
+                          : 'Item',
                 ),
               )
               .toList();
@@ -1006,30 +1017,57 @@ class _OrderDetailViewState extends State<OrderDetailView>
 
             const SizedBox(width: 8),
 
-            // Channel Pill Badge
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-              decoration: BoxDecoration(
-                color: AppColors.primary.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(20),
-                border: Border.all(
-                  color: AppColors.primary.withValues(alpha: 0.2),
+            // Channel Pill Badge (tappable to move table when unbilled Dine-In)
+            GestureDetector(
+              onTap:
+                  (!_isActuallyBilled &&
+                          !_isActuallyPaid &&
+                          (_detailModel?.data?.firstOrNull?.channelType
+                                      ?.toLowerCase() ==
+                                  'table' ||
+                              widget.order.orderType == 'Table Orders'))
+                      ? _showMoveTableDialog
+                      : null,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
                 ),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(channelIcon, size: 13, color: AppColors.primaryDark),
-                  const SizedBox(width: 4),
-                  Text(
-                    channelLabel,
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.primaryDark,
-                    ),
+                decoration: BoxDecoration(
+                  color: AppColors.primary.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(20),
+                  border: Border.all(
+                    color: AppColors.primary.withValues(alpha: 0.2),
                   ),
-                ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(channelIcon, size: 13, color: AppColors.primaryDark),
+                    const SizedBox(width: 4),
+                    Text(
+                      channelLabel,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.primaryDark,
+                      ),
+                    ),
+                    if (!_isActuallyBilled &&
+                        !_isActuallyPaid &&
+                        (_detailModel?.data?.firstOrNull?.channelType
+                                    ?.toLowerCase() ==
+                                'table' ||
+                            widget.order.orderType == 'Table Orders')) ...[
+                      const SizedBox(width: 4),
+                      const Icon(
+                        Icons.swap_horiz_rounded,
+                        size: 13,
+                        color: AppColors.primaryDark,
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ),
           ],
@@ -1680,48 +1718,83 @@ class _OrderDetailViewState extends State<OrderDetailView>
     if (_detailModel?.data != null && _detailModel!.data!.isNotEmpty) {
       final list = _detailModel!.data!.first.orderDetailList;
       if (list != null && list.isNotEmpty) {
-        final Map<String, _MergedOrderItem> mergedMap = {};
-        for (final d in list) {
-          final name = d.productName ?? 'Item';
-          final price = (d.itemPrice ?? 0).toDouble();
-          final qty = (d.productQty ?? 0).toInt();
-          final total = (d.totPrice ?? (price * qty)).toDouble();
-          final key =
-              '${name.trim().toLowerCase()}##${price.toStringAsFixed(2)}';
+        final bool canEditLines = !_isActuallyBilled && !_isActuallyPaid;
+        final bool hasHierarchyOrCancellations =
+            canEditLines ||
+            list.any((d) => d.isAddOnLine || d.isCancelled);
 
-          if (!mergedMap.containsKey(key)) {
-            mergedMap[key] = _MergedOrderItem(
-              name: name,
-              quantity: qty,
-              price: price,
-              total: total,
-              instruction: d.instruction,
-            );
-          } else {
-            final prev = mergedMap[key]!;
-            mergedMap[key] = _MergedOrderItem(
-              name: prev.name,
-              quantity: prev.quantity + qty,
-              price: prev.price,
-              total: prev.total + total,
-              instruction: BillItemMerger.mergeNotes(
-                prev.instruction,
-                d.instruction,
+        if (hasHierarchyOrCancellations) {
+          for (final d in list) {
+            final name = d.productName ?? 'Item';
+            final price = (d.itemPrice ?? 0).toDouble();
+            final qty = (d.productQty ?? 0).toInt();
+            final total = (d.totPrice ?? (price * qty)).toDouble();
+            if (!d.isCancelled && !d.isAddOnLine) {
+              totalItemCount += qty;
+            }
+            itemWidgets.add(
+              _buildItemRow(
+                name: name,
+                quantity: qty,
+                price: price,
+                total: total,
+                instruction: d.instruction,
+                isAddOn: d.isAddOnLine,
+                isCancelled: d.isCancelled,
+                onEdit:
+                    (canEditLines &&
+                            !d.isCancelled &&
+                            d.orderDetailId != null &&
+                            d.orderDetailId!.isNotEmpty)
+                        ? () => _editServerOrderLine(d)
+                        : null,
               ),
             );
           }
-        }
-        for (final m in mergedMap.values) {
-          totalItemCount += m.quantity;
-          itemWidgets.add(
-            _buildItemRow(
-              name: m.name,
-              quantity: m.quantity,
-              price: m.price,
-              total: m.total,
-              instruction: m.instruction,
-            ),
-          );
+        } else {
+          final Map<String, _MergedOrderItem> mergedMap = {};
+          for (final d in list) {
+            final name = d.productName ?? 'Item';
+            final price = (d.itemPrice ?? 0).toDouble();
+            final qty = (d.productQty ?? 0).toInt();
+            final total = (d.totPrice ?? (price * qty)).toDouble();
+            final key =
+                '${name.trim().toLowerCase()}##${price.toStringAsFixed(2)}';
+
+            if (!mergedMap.containsKey(key)) {
+              mergedMap[key] = _MergedOrderItem(
+                name: name,
+                quantity: qty,
+                price: price,
+                total: total,
+                instruction: d.instruction,
+              );
+            } else {
+              final prev = mergedMap[key]!;
+              mergedMap[key] = _MergedOrderItem(
+                name: prev.name,
+                quantity: prev.quantity + qty,
+                price: prev.price,
+                total: prev.total + total,
+                instruction: BillItemMerger.mergeNotes(
+                  prev.instruction,
+                  d.instruction,
+                ),
+              );
+            }
+          }
+          for (final m in mergedMap.values) {
+            totalItemCount += m.quantity;
+            itemWidgets.add(
+              _buildItemRow(
+                name: m.name,
+                quantity: m.quantity,
+                price: m.price,
+                total: m.total,
+                instruction: m.instruction,
+              ),
+            );
+          }
         }
       }
     }
@@ -1729,42 +1802,23 @@ class _OrderDetailViewState extends State<OrderDetailView>
     if (itemWidgets.isEmpty &&
         _billDetails != null &&
         _billDetails!.billOrderDt.isNotEmpty) {
-      final Map<String, _MergedOrderItem> mergedMap = {};
-      for (final d in _billDetails!.billOrderDt) {
-        final name = d.itemName.trim().isNotEmpty ? d.itemName.trim() : 'Item';
-        final price = d.itemPrice;
-        final qty = d.orderQty.round();
-        final total = d.totalItemPrice > 0 ? d.totalItemPrice : (price * qty);
-        final key = '${name.toLowerCase()}##${price.toStringAsFixed(2)}';
-
-        if (!mergedMap.containsKey(key)) {
-          mergedMap[key] = _MergedOrderItem(
-            name: name,
-            quantity: qty,
-            price: price,
-            total: total,
-            instruction: null,
-          );
-        } else {
-          final prev = mergedMap[key]!;
-          mergedMap[key] = _MergedOrderItem(
-            name: prev.name,
-            quantity: prev.quantity + qty,
-            price: prev.price,
-            total: prev.total + total,
-            instruction: prev.instruction,
-          );
+      final mergedBillItems =
+          BillItemMerger.mergeDynamicCartItems(
+            _billDetails!.billOrderDt,
+          ).cast<CartItem>();
+      for (final m in mergedBillItems) {
+        if (!m.isAddOnLine && !m.isCancelled) {
+          totalItemCount += m.quantity;
         }
-      }
-      for (final m in mergedMap.values) {
-        totalItemCount += m.quantity;
         itemWidgets.add(
           _buildItemRow(
             name: m.name,
             quantity: m.quantity,
             price: m.price,
-            total: m.total,
-            instruction: m.instruction,
+            total: m.price * m.quantity,
+            instruction: m.specialNotes,
+            isAddOn: m.isAddOnLine,
+            isCancelled: m.isCancelled,
           ),
         );
       }
@@ -1859,20 +1913,149 @@ class _OrderDetailViewState extends State<OrderDetailView>
     );
   }
 
+  Future<void> _editServerOrderLine(OrderDetailList d) async {
+    final kotNo = d.kotNo?.trim() ?? '';
+    final hasRealKot =
+        kotNo.isNotEmpty && kotNo.toLowerCase() != 'kot pending';
+    final editableCartItem = CartItem(
+      id: d.productId ?? d.orderDetailId ?? '',
+      name: d.productName ?? 'Item',
+      price: (d.itemPrice ?? 0).toDouble(),
+      quantity: (d.productQty ?? 1).toInt(),
+      tableId: widget.order.tableNumber ?? '',
+      tableName: _resolvedChannelTableValue,
+      specialNotes: d.instruction,
+      uom: d.uom,
+      lineType: d.lineType ?? 'Item',
+      orderDetailId: d.orderDetailId,
+      parentOrderDetailId: d.parentOrderDetailId,
+      orderStatusId: d.orderStatusId,
+      isKotGenerated: hasRealKot,
+      kotNumber: hasRealKot ? kotNo : null,
+    );
+
+    await showDialog<bool>(
+      context: context,
+      barrierColor: Colors.transparent,
+      builder:
+          (context) => EditItemDialog(
+            item: editableCartItem,
+            orderId: widget.order.orderId,
+            onServerUpdated: () async {
+              await _loadOrderDetail();
+            },
+          ),
+    );
+  }
+
+  Future<void> _showMoveTableDialog() async {
+    final outletId =
+        _detailModel?.data?.firstOrNull?.outletId ??
+        HiveService.getSelectedLocationId() ??
+        HiveService.getOutletId() ??
+        0;
+    if (outletId <= 0) return;
+
+    final channels = await ApiService.getOrderChannelList(
+      outletId: outletId,
+      channelType: 'Table',
+    );
+    if (!mounted) return;
+    if (channels.isEmpty) {
+      AppSnackBar.showInfo(context, 'No tables available to move to.');
+      return;
+    }
+
+    final currentChannelId = _detailModel?.data?.firstOrNull?.orderChannelId;
+    final selected = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (dialogCtx) {
+        return AlertDialog(
+          title: const Text('Move Order to Table'),
+          content: SizedBox(
+            width: 320,
+            child: ListView.builder(
+              shrinkWrap: true,
+              itemCount: channels.length,
+              itemBuilder: (ctx, idx) {
+                final ch = channels[idx];
+                final id = ch['orderChannelId']?.toString() ?? '';
+                final name = ch['channelName']?.toString() ?? 'Table';
+                final isCurrent = GuidHelper.areEqual(id, currentChannelId);
+                return ListTile(
+                  title: Text(name),
+                  trailing:
+                      isCurrent
+                          ? const Icon(Icons.check_rounded, color: AppColors.primary)
+                          : null,
+                  onTap:
+                      isCurrent ? null : () => Navigator.of(dialogCtx).pop(ch),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(),
+              child: const Text('Cancel'),
+            ),
+          ],
+        );
+      },
+    );
+
+    if (selected == null || !mounted) return;
+    final targetChannelId = selected['orderChannelId']?.toString() ?? '';
+    final targetName = selected['channelName']?.toString() ?? 'Table';
+    if (targetChannelId.isEmpty) return;
+
+    final res = await ApiService.updateOrderOrderChannel(
+      orderId: widget.order.orderId,
+      orderChannelId: targetChannelId,
+    );
+    if (!mounted) return;
+    if (res != null && res['isSuccess'] == true) {
+      AppSnackBar.showSuccess(context, 'Order moved to $targetName');
+      await _loadOrderDetail();
+      if (mounted) {
+        try {
+          await context.read<TableProvider>().refreshTables(silent: true);
+        } catch (_) {}
+      }
+    } else {
+      AppSnackBar.showError(
+        context,
+        res?['message']?.toString() ?? 'Failed to move order.',
+      );
+    }
+  }
+
   Widget _buildItemRow({
     required String name,
     required int quantity,
     required double price,
     required double total,
     String? instruction,
+    bool isAddOn = false,
+    bool isCancelled = false,
+    VoidCallback? onEdit,
   }) {
+    final cleanName =
+        isAddOn && !name.trim().startsWith('+')
+            ? '+ ${name.trim()}'
+            : name.trim();
     return Container(
-      margin: const EdgeInsets.only(bottom: 10),
+      margin: EdgeInsets.only(bottom: 10, left: isAddOn ? 22 : 0),
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFC),
+        color: isCancelled ? const Color(0xFFFEF2F2) : const Color(0xFFF8FAFC),
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
+        border: Border.all(
+          color:
+              isCancelled
+                  ? Colors.red.withValues(alpha: 0.25)
+                  : const Color(0xFFE2E8F0),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1904,20 +2087,27 @@ class _OrderDetailViewState extends State<OrderDetailView>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      name,
-                      style: const TextStyle(
-                        color: AppColors.textPrimary,
-                        fontSize: 14,
+                      isCancelled ? '$cleanName (Cancelled)' : cleanName,
+                      style: TextStyle(
+                        color:
+                            isCancelled
+                                ? Colors.grey[500]
+                                : AppColors.textPrimary,
+                        fontSize: isAddOn ? 13 : 14,
                         fontWeight: FontWeight.w700,
+                        decoration:
+                            isCancelled ? TextDecoration.lineThrough : null,
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       '${price.toCurrency()} each',
-                      style: const TextStyle(
+                      style: TextStyle(
                         color: AppColors.textSecondary,
                         fontSize: 11.5,
                         fontWeight: FontWeight.w500,
+                        decoration:
+                            isCancelled ? TextDecoration.lineThrough : null,
                       ),
                     ),
                   ],
@@ -1929,12 +2119,29 @@ class _OrderDetailViewState extends State<OrderDetailView>
               // Total Price
               Text(
                 total.toCurrency(),
-                style: const TextStyle(
-                  color: AppColors.textPrimary,
+                style: TextStyle(
+                  color: isCancelled ? Colors.grey[500] : AppColors.textPrimary,
                   fontSize: 14.5,
                   fontWeight: FontWeight.w800,
+                  decoration: isCancelled ? TextDecoration.lineThrough : null,
                 ),
               ),
+
+              if (onEdit != null) ...[
+                const SizedBox(width: 6),
+                InkWell(
+                  onTap: onEdit,
+                  borderRadius: BorderRadius.circular(8),
+                  child: const Padding(
+                    padding: EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.edit_outlined,
+                      size: 18,
+                      color: AppColors.primary,
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
 
@@ -2700,8 +2907,17 @@ class _OrderDetailViewState extends State<OrderDetailView>
               orderDetail.productId ?? orderDetail.orderDetailId ?? '';
           final instruction = orderDetail.instruction;
           final kotNo = orderDetail.kotNo;
+          final hasRealKot =
+              kotNo != null &&
+              kotNo.trim().isNotEmpty &&
+              kotNo.trim().toLowerCase() != 'kot pending';
 
           final cartItem = {
+            'orderDetailId': orderDetail.orderDetailId,
+            'parentOrderDetailId': orderDetail.parentOrderDetailId,
+            'lineType': orderDetail.lineType ?? 'Item',
+            'sizeName': orderDetail.sizeName,
+            'orderStatusId': orderDetail.orderStatusId,
             'productId': productId,
             'productName': productName,
             'itemPrice': price,
@@ -2710,7 +2926,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
             'quantity': quantity,
             'instruction': instruction,
             'specialNotes': instruction,
-            'isKotGenerated': kotNo?.isNotEmpty == true,
+            'isKotGenerated': hasRealKot,
             'kotNo': kotNo,
             'kotNumber': kotNo,
           };

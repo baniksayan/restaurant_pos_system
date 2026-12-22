@@ -3,7 +3,9 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/core/utils/haptic_helper.dart';
+import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:restaurant_pos_system/data/remote/api_service.dart';
+import 'package:restaurant_pos_system/features/day_end/providers/day_end_provider.dart';
 import 'package:restaurant_pos_system/features/order_taking/providers/order_provider.dart';
 import '../../providers/navigation_provider.dart';
 import '../../providers/table_provider.dart';
@@ -13,13 +15,15 @@ import 'package:restaurant_pos_system/shared/widgets/dialogs/app_glass_dialog.da
 import 'package:restaurant_pos_system/shared/widgets/forms/custom_text_field.dart';
 
 class CustomerInfoDialog extends StatefulWidget {
-  final String orderChannelType; // 'Phone' or 'Takeaway'
+  final String orderChannelType; // 'Phone', 'Takeaway', etc.
+  final String? orderChannelId;
   final VoidCallback? onSuccess;
   final VoidCallback? onBack;
 
   const CustomerInfoDialog({
     super.key,
     required this.orderChannelType,
+    this.orderChannelId,
     this.onSuccess,
     this.onBack,
   });
@@ -32,16 +36,62 @@ class _CustomerInfoDialogState extends State<CustomerInfoDialog> {
   final _formKey = GlobalKey<FormState>();
   final _nameController = TextEditingController();
   final _phoneController = TextEditingController();
+  final _orderLabelController = TextEditingController();
   bool _isLoading = false;
   bool _looking = false;
+  bool _searchingByName = false;
   String? _customerId;
+  List<Map<String, dynamic>> _nameMatches = [];
+  List<Map<String, dynamic>> _waiters = [];
+  String? _selectedWaiterId;
   Timer? _debounce;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadWaiters();
+  }
+
+  Future<void> _loadWaiters() async {
+    try {
+      final outletId = HiveService.getOutletId();
+      if (outletId == null || outletId <= 0) return;
+      final list = await ApiService.getWaiterList(outletId: outletId);
+      if (mounted && list.isNotEmpty) {
+        setState(() => _waiters = list);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _lookupCustomerByName() async {
+    final name = _nameController.text.trim();
+    if (name.length < 2) {
+      AppSnackBar.showWarning(context, 'Enter at least 2 characters to search.');
+      return;
+    }
+    setState(() => _searchingByName = true);
+    try {
+      final matches = await ApiService.getCustomerByName(customerName: name);
+      if (!mounted) return;
+      setState(() => _nameMatches = matches);
+      if (matches.isEmpty) {
+        AppSnackBar.showWarning(context, 'No matching customers found.');
+      }
+    } catch (e) {
+      if (mounted) {
+        AppSnackBar.showError(context, 'Customer lookup failed: $e');
+      }
+    } finally {
+      if (mounted) setState(() => _searchingByName = false);
+    }
+  }
 
   @override
   void dispose() {
     _debounce?.cancel();
     _nameController.dispose();
     _phoneController.dispose();
+    _orderLabelController.dispose();
     super.dispose();
   }
 
@@ -100,6 +150,11 @@ class _CustomerInfoDialogState extends State<CustomerInfoDialog> {
       return;
     }
 
+    if (DayEndProvider.maybeOf(context)?.isDayClosed == true) {
+      AppSnackBar.showError(context, DayEndProvider.dayClosedRefusalMessage);
+      return;
+    }
+
     setState(() {
       _isLoading = true;
     });
@@ -118,11 +173,24 @@ class _CustomerInfoDialogState extends State<CustomerInfoDialog> {
       // order instead.
       Provider.of<TableProvider>(context, listen: false).clearCurrentOrder();
 
-      // Create order for Phone/Takeaway
+      final rawLabel = _orderLabelController.text.trim();
+      final isTakeaway = widget.orderChannelType.toLowerCase().contains(
+        'takeaway',
+      );
+      final tokenNo = isTakeaway ? rawLabel : '';
+      final orderIdentifier =
+          rawLabel.isNotEmpty ? rawLabel : _nameController.text.trim();
+
+      // Create order for Phone/Takeaway/Channel
       final success = await orderProvider.createPhoneTakeawayOrder(
         orderChannelType: widget.orderChannelType,
         customerName: _nameController.text.trim(),
         customerPhone: _phoneController.text.trim(),
+        customerIdUI: _customerId,
+        orderChannelId: widget.orderChannelId,
+        waiterId: _selectedWaiterId,
+        tokenNo: tokenNo,
+        orderIdentifier: orderIdentifier,
       );
 
       if (success && mounted) {
@@ -142,6 +210,13 @@ class _CustomerInfoDialogState extends State<CustomerInfoDialog> {
         );
 
         widget.onSuccess?.call();
+      } else if (mounted) {
+        final msg = (orderProvider.error ?? '').trim();
+        DayEndProvider.maybeOf(context)?.markDayClosedFromRefusal(msg);
+        AppSnackBar.showError(
+          context,
+          msg.isNotEmpty ? msg : 'Failed to create order',
+        );
       }
     } catch (e) {
       if (mounted) {
@@ -162,14 +237,17 @@ class _CustomerInfoDialogState extends State<CustomerInfoDialog> {
         (widget.orderChannelType == 'Phone' ||
                 widget.orderChannelType == 'PhoneOrder')
             ? 'Phone'
-            : 'Takeaway';
+            : (widget.orderChannelType.trim().isNotEmpty
+                ? widget.orderChannelType.trim()
+                : 'Takeaway');
 
     return AppGlassDialog(
       maxWidth: 400,
       padding: const EdgeInsets.all(20),
-      child: Form(
-        key: _formKey,
-        child: Column(
+      child: SingleChildScrollView(
+        child: Form(
+          key: _formKey,
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -281,7 +359,7 @@ class _CustomerInfoDialogState extends State<CustomerInfoDialog> {
             ],
             const SizedBox(height: 14),
 
-            // Customer Name Field
+            // Customer Name Field (with Search by Name lookup)
             CustomTextField(
               controller: _nameController,
               labelText: AppStrings.dashboard.customerNameLabel,
@@ -291,6 +369,23 @@ class _CustomerInfoDialogState extends State<CustomerInfoDialog> {
               contentPadding: const EdgeInsets.symmetric(
                 horizontal: 16,
                 vertical: 14,
+              ),
+              suffixIcon: Padding(
+                padding: const EdgeInsets.only(right: 4),
+                child: Center(
+                  widthFactor: 1,
+                  child:
+                      _searchingByName
+                          ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                          : TextButton(
+                            onPressed: _lookupCustomerByName,
+                            child: const Text('Find'),
+                          ),
+                ),
               ),
               validator: (value) {
                 if (value == null || value.trim().isEmpty) {
@@ -302,6 +397,74 @@ class _CustomerInfoDialogState extends State<CustomerInfoDialog> {
                 return null;
               },
               textCapitalization: TextCapitalization.words,
+            ),
+            if (_nameMatches.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: _nameMatches.take(5).map((m) {
+                  final cname = (m['customerName'] ?? '').toString().trim();
+                  final phone = (m['contactNo'] ?? '').toString().trim();
+                  final cid = (m['customerId'] ?? '').toString().trim();
+                  return ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(
+                      phone.isNotEmpty ? '$cname · $phone' : cname,
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    onPressed: () {
+                      setState(() {
+                        _nameController.text = cname;
+                        if (phone.isNotEmpty) _phoneController.text = phone;
+                        _customerId = cid.isNotEmpty ? cid : null;
+                        _nameMatches = [];
+                      });
+                    },
+                  );
+                }).toList(),
+              ),
+            ],
+            if (_waiters.isNotEmpty) ...[
+              const SizedBox(height: 14),
+              DropdownButtonFormField<String?>(
+                initialValue: _selectedWaiterId,
+                decoration: InputDecoration(
+                  labelText: 'Server / Waiter (Optional)',
+                  filled: true,
+                  fillColor: Colors.white.withValues(alpha: 0.48),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('Default (Signed-in staff)'),
+                  ),
+                  ..._waiters.map((w) {
+                    final wid = (w['waiterId'] ?? '').toString().trim();
+                    final wname = (w['waiterName'] ?? '').toString().trim();
+                    return DropdownMenuItem<String?>(
+                      value: wid.isNotEmpty ? wid : null,
+                      child: Text(wname.isNotEmpty ? wname : 'Waiter'),
+                    );
+                  }),
+                ],
+                onChanged: (val) => setState(() => _selectedWaiterId = val),
+              ),
+            ],
+            const SizedBox(height: 14),
+            CustomTextField(
+              controller: _orderLabelController,
+              labelText: 'Token No. / Order Label (Optional)',
+              hintText: 'e.g. Token 12 or Guest Name',
+              prefixIcon: Icons.tag_rounded,
+              fillColor: Colors.white.withValues(alpha: 0.48),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 14,
+              ),
             ),
             const SizedBox(height: 20),
 
@@ -372,6 +535,7 @@ class _CustomerInfoDialogState extends State<CustomerInfoDialog> {
               ],
             ),
           ],
+        ),
         ),
       ),
     );

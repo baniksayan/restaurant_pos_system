@@ -213,6 +213,15 @@ class _StandaloneMenuViewState extends State<StandaloneMenuView> {
       context,
       listen: false,
     );
+    final menuProvider = Provider.of<MenuProvider>(context, listen: false);
+    final matchedItem =
+        menuProvider.apiMenuItems
+            .where((m) => m.productId == itemId)
+            .firstOrNull;
+    final singleServingName =
+        (matchedItem != null && matchedItem.servings.length == 1)
+            ? matchedItem.servings.first.sizeName
+            : null;
 
     // Add item to cart
     animatedCartProvider.addItem(
@@ -221,8 +230,12 @@ class _StandaloneMenuViewState extends State<StandaloneMenuView> {
       price,
       _selectedTableId!,
       _selectedTableName ?? 'Unknown Table',
+      imageUrl: matchedItem?.imageThumbUrl ?? matchedItem?.imageUrl,
       categoryId: categoryId,
       categoryName: categoryName,
+      uom: matchedItem?.uom,
+      sizeId: matchedItem?.defaultSizeId ?? 0,
+      sizeName: singleServingName,
     );
 
     // Show confirmation

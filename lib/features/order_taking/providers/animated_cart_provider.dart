@@ -59,10 +59,16 @@ class AnimatedCartProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // Check if all items have been KOT'd (required for billing)
-  bool get canProceedToBilling =>
-      _cartItems.isNotEmpty &&
-      _cartItems.values.every((item) => item.isKotGenerated);
+  // Check if all items are ready for billing (KOT'd, or saved when isKotNeeded is false)
+  bool get canProceedToBilling {
+    if (_cartItems.isEmpty) return false;
+    final kotRequired = HiveService.isKotNeeded();
+    return _cartItems.values.every(
+      (item) =>
+          item.isKotGenerated ||
+          (!kotRequired && (item.orderDetailId ?? '').trim().isNotEmpty),
+    );
+  }
 
   // Check if there are new items to generate KOT
   bool get hasNewItemsForKot => newItems.isNotEmpty;
@@ -74,13 +80,15 @@ class AnimatedCartProvider extends ChangeNotifier {
   // Get total amount of only new (non-KOT'd) items
   double get newItemsTotalAmount => newItems.values.fold(
     0.0,
-    (sum, item) => sum + (item.price * item.quantity),
+    (sum, item) => sum + (item.unitPriceWithAddOns * item.quantity),
   );
 
-  double get totalAmount => _cartItems.values.fold(
-    0.0,
-    (sum, item) => sum + (item.price * item.quantity),
-  );
+  double get totalAmount => _cartItems.values
+      .where((item) => !item.isCancelled)
+      .fold(
+        0.0,
+        (sum, item) => sum + (item.unitPriceWithAddOns * item.quantity),
+      );
 
   // Get quantity for a specific item ID (includes both KOT'd and non-KOT'd items)
   int getItemQuantity(String itemId) {
@@ -191,6 +199,16 @@ class AnimatedCartProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  static String _addOnSignature(List<CartAddOnSelection> addOns) {
+    if (addOns.isEmpty) return '';
+    final sorted = List<CartAddOnSelection>.from(addOns)
+      ..sort((a, b) {
+        final g = a.groupId.compareTo(b.groupId);
+        return g != 0 ? g : a.optionId.compareTo(b.optionId);
+      });
+    return sorted.map((a) => '${a.groupId}:${a.optionId}').join(',');
+  }
+
   void addItem(
     String itemId,
     String name,
@@ -209,6 +227,10 @@ class AnimatedCartProvider extends ChangeNotifier {
     String? categoryName,
     String? uom,
     double? discountPercentage,
+    int sizeId = 0,
+    String? sizeName,
+    List<CartAddOnSelection> addOns = const [],
+    int quantity = 1,
   }) {
     // Ensure we're working with the correct order
     final scopeId = _resolveScope(orderId, tableId);
@@ -216,11 +238,17 @@ class AnimatedCartProvider extends ChangeNotifier {
       switchToOrder(scopeId, tableId: tableId, tableName: tableName);
     }
 
-    // Check if there is an editable item in the cart for this food
+    final targetSig = _addOnSignature(addOns);
+    final safeQty = quantity.clamp(1, 999);
+
+    // Check if there is an editable item in the cart with matching serving + add-ons
     String? editableKey;
     CartItem? editableItem;
     for (final entry in _cartItems.entries) {
-      if (entry.value.id == itemId && entry.value.canEdit) {
+      if (entry.value.id == itemId &&
+          entry.value.canEdit &&
+          entry.value.sizeId == sizeId &&
+          _addOnSignature(entry.value.addOns) == targetSig) {
         editableKey = entry.key;
         editableItem = entry.value;
         break;
@@ -228,14 +256,8 @@ class AnimatedCartProvider extends ChangeNotifier {
     }
 
     if (editableItem != null && editableKey != null) {
-      // Editable item already exists, increment its quantity up to 99
-      if (editableItem.quantity < 99) {
-        editableItem.quantity++;
-      } else {
-        debugPrint(
-          '[AnimatedCart] Maximum item quantity (99) reached. Blocked increment.',
-        );
-      }
+      final nextQty = editableItem.quantity + safeQty;
+      editableItem.quantity = nextQty > 999 ? 999 : nextQty;
       if (specialNotes != null && specialNotes.isNotEmpty) {
         editableItem.specialNotes = specialNotes;
       }
@@ -246,47 +268,30 @@ class AnimatedCartProvider extends ChangeNotifier {
         '[AnimatedCart] Incremented quantity of existing editable item $name (key: $editableKey) to ${editableItem.quantity}',
       );
     } else {
-      // No editable item exists for this food.
-      // If the original itemId key exists (it must be KOT'd since there is no editable item),
-      // we must use a unique key to add the new editable item.
+      final newItem = CartItem(
+        id: itemId,
+        name: name,
+        price: price,
+        quantity: safeQty,
+        tableId: tableId,
+        tableName: tableName,
+        imageUrl: imageUrl,
+        specialNotes: specialNotes,
+        categoryId: categoryId,
+        categoryName: categoryName,
+        uom: uom,
+        discountPercentage: discountPercentage,
+        sizeId: sizeId,
+        sizeName: sizeName,
+        addOns: List<CartAddOnSelection>.from(addOns),
+        isKotGenerated: false,
+      );
       if (_cartItems.containsKey(itemId)) {
-        final uniqueKey = '${itemId}_${DateTime.now().millisecondsSinceEpoch}';
-        _cartItems[uniqueKey] = CartItem(
-          id: itemId,
-          name: name,
-          price: price,
-          quantity: 1,
-          tableId: tableId,
-          tableName: tableName,
-          imageUrl: imageUrl,
-          specialNotes: specialNotes,
-          categoryId: categoryId,
-          categoryName: categoryName,
-          uom: uom,
-          discountPercentage: discountPercentage,
-          isKotGenerated: false,
-        );
-        debugPrint(
-          '[AnimatedCart] Added new instance of KOT\'d item $name with key: $uniqueKey',
-        );
+        final uniqueKey =
+            '${itemId}_${DateTime.now().microsecondsSinceEpoch}_${_cartItems.length}';
+        _cartItems[uniqueKey] = newItem;
       } else {
-        // Otherwise, use the original itemId as key
-        _cartItems[itemId] = CartItem(
-          id: itemId,
-          name: name,
-          price: price,
-          quantity: 1,
-          tableId: tableId,
-          tableName: tableName,
-          imageUrl: imageUrl,
-          specialNotes: specialNotes,
-          categoryId: categoryId,
-          categoryName: categoryName,
-          uom: uom,
-          discountPercentage: discountPercentage,
-          isKotGenerated: false,
-        );
-        debugPrint('[AnimatedCart] Added new item $name with key: $itemId');
+        _cartItems[itemId] = newItem;
       }
     }
 
@@ -295,10 +300,10 @@ class AnimatedCartProvider extends ChangeNotifier {
   }
 
   void removeItem(String itemId) {
-    // Find the editable item for this itemId
+    // Find the most recently added editable item for this itemId
     String? editableKey;
     CartItem? editableItem;
-    for (final entry in _cartItems.entries) {
+    for (final entry in _cartItems.entries.toList().reversed) {
       if (entry.value.id == itemId && entry.value.canEdit) {
         editableKey = entry.key;
         editableItem = entry.value;
@@ -331,6 +336,8 @@ class AnimatedCartProvider extends ChangeNotifier {
     String? categoryName,
     String? uom,
     double? discountPercentage,
+    int sizeId = 0,
+    String? sizeName,
   }) {
     // Ensure we're working with the correct order
     final scopeId = _resolveScope(orderId, tableId);
@@ -377,6 +384,8 @@ class AnimatedCartProvider extends ChangeNotifier {
             categoryName: categoryName,
             uom: uom,
             discountPercentage: discountPercentage,
+            sizeId: sizeId,
+            sizeName: sizeName,
             isKotGenerated: false,
           );
         } else {
@@ -392,6 +401,8 @@ class AnimatedCartProvider extends ChangeNotifier {
             categoryName: categoryName,
             uom: uom,
             discountPercentage: discountPercentage,
+            sizeId: sizeId,
+            sizeName: sizeName,
             isKotGenerated: false,
           );
         }
@@ -420,6 +431,83 @@ class AnimatedCartProvider extends ChangeNotifier {
     }
   }
 
+  String? _findKeyForCartItem(CartItem target) {
+    for (final entry in _cartItems.entries) {
+      if (identical(entry.value, target)) return entry.key;
+    }
+    final sig = _addOnSignature(target.addOns);
+    for (final entry in _cartItems.entries) {
+      final v = entry.value;
+      if (v.id == target.id &&
+          v.canEdit == target.canEdit &&
+          v.sizeId == target.sizeId &&
+          _addOnSignature(v.addOns) == sig &&
+          (v.orderDetailId == null || v.orderDetailId == target.orderDetailId)) {
+        return entry.key;
+      }
+    }
+    return null;
+  }
+
+  void incrementCartItem(CartItem target) {
+    if (!target.canEdit || target.isAddOnLine) return;
+    final key = _findKeyForCartItem(target);
+    if (key == null) return;
+    final item = _cartItems[key]!;
+    if (item.quantity < 99) {
+      item.quantity++;
+      _updateTotalItems();
+      notifyListeners();
+    }
+  }
+
+  void removeCartItem(CartItem target) {
+    if (!target.canEdit || target.isAddOnLine) return;
+    final key = _findKeyForCartItem(target);
+    if (key == null) return;
+    final item = _cartItems[key]!;
+    if (item.quantity > 1) {
+      item.quantity--;
+    } else {
+      _cartItems.remove(key);
+    }
+    _updateTotalItems();
+    notifyListeners();
+  }
+
+  void deleteCartItem(CartItem target) {
+    if (!target.canEdit) return;
+    final key = _findKeyForCartItem(target);
+    if (key == null) return;
+    _cartItems.remove(key);
+    _updateTotalItems();
+    notifyListeners();
+  }
+
+  void setCartItemQuantity(CartItem target, int newQuantity) {
+    if (!target.canEdit || target.isAddOnLine) return;
+    final key = _findKeyForCartItem(target);
+    if (key == null) return;
+    if (newQuantity <= 0) {
+      _cartItems.remove(key);
+    } else {
+      _cartItems[key]!.quantity = newQuantity.clamp(1, 99);
+    }
+    _updateTotalItems();
+    notifyListeners();
+  }
+
+  void updateCartItemNote(CartItem target, String notes) {
+    if (!target.canEdit) return;
+    final key = _findKeyForCartItem(target);
+    if (key == null) {
+      updateItemNotes(target.id, notes);
+      return;
+    }
+    _cartItems[key]!.specialNotes = notes;
+    notifyListeners();
+  }
+
   // Mark items as KOT generated
   void markItemsAsKotGenerated(
     List<String> cartKeys,
@@ -434,36 +522,40 @@ class AnimatedCartProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // Get only new (non-KOT'd) items for KOT generation
-  Map<String, dynamic> buildNewItemsOrderMap({
-    required String orderId,
-    String kotNote = "",
-  }) {
-    final newItemsList = newItems.values.toList();
-    return {
-      "userId": HiveService.getUserId(),
-      "outletId": HiveService.getOutletId(),
-      "orderId": orderId,
-      "kotNote": kotNote,
-      "orderDetails":
-          newItemsList.map((item) {
-            // Match exact Postman format and field order
-            final orderDetail = <String, dynamic>{
-              "productId": item.id,
-              "productName": item.name,
-              "categoryId": item.categoryId ?? "",
-              "categoryName": item.categoryName ?? "",
-              "productPrice": item.price,
-              "discountPercentage": item.discountPercentage ?? 0,
-              "uom": item.uom ?? "Plate",
-              "quantity": item.quantity,
-              "note": item.specialNotes ?? "",
-            };
+  /// Builds `lines[]` for `Order/CreateKotWithOrderLines` and
+  /// `Order/SaveOrderLines`: IDs, sizeId, quantity, note, and addOns only
+  /// (never prices, names, or totals).
+  List<Map<String, dynamic>> buildNewOrderLinesPayload() {
+    return newItems.values
+        .where(
+          (item) =>
+              !item.isAddOnLine &&
+              !item.isCancelled &&
+              (item.orderDetailId ?? '').trim().isEmpty,
+        )
+        .map((item) => item.toOrderLinePayload())
+        .toList();
+  }
 
-            return orderDetail;
-          }).toList(),
+  /// Request map for `Order/CreateKotWithOrderLines`.
+  Map<String, dynamic> buildCreateKotWithOrderLinesMap({
+    required String orderId,
+    String kotNote = '',
+    bool includeNewLines = true,
+  }) {
+    return {
+      'orderId': orderId,
+      'lines': includeNewLines
+          ? buildNewOrderLinesPayload()
+          : <Map<String, dynamic>>[],
+      'kotNote': kotNote,
     };
   }
+
+  Map<String, dynamic> buildNewItemsOrderMap({
+    required String orderId,
+    String kotNote = '',
+  }) => buildCreateKotWithOrderLinesMap(orderId: orderId, kotNote: kotNote);
 
   void updateItemNotes(String itemId, String notes) {
     for (final entry in _cartItems.entries) {
@@ -548,7 +640,7 @@ class AnimatedCartProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // --- Build order map for backend ---
+  // --- Build order map for backend (IDs & quantities only) ---
   Map<String, dynamic> buildOrderMap({
     required String orderId,
     String kotNote = "",
@@ -556,42 +648,13 @@ class AnimatedCartProvider extends ChangeNotifier {
   }) {
     final targetItems =
         (onlyNewItems && newItems.isNotEmpty)
-            ? newItems.values
-            : _cartItems.values;
+            ? newItems.values.where((item) => !item.isAddOnLine && !item.isCancelled)
+            : _cartItems.values.where((item) => !item.isAddOnLine && !item.isCancelled);
 
     return {
-      "userId": HiveService.getUserId(),
-      "outletId": HiveService.getOutletId(),
       "orderId": orderId,
+      "lines": targetItems.map((item) => item.toOrderLinePayload()).toList(),
       "kotNote": kotNote,
-      "orderDetails":
-          targetItems.map((item) {
-            final orderDetail = <String, dynamic>{
-              "productId": item.id,
-              "productName": item.name,
-              "productPrice": item.price,
-              "discountPercentage": item.discountPercentage ?? 0,
-              "quantity": item.quantity,
-              "note": item.specialNotes ?? "",
-            };
-
-            // Only add categoryId if it's not null and not empty
-            if (item.categoryId != null && item.categoryId!.isNotEmpty) {
-              orderDetail["categoryId"] = item.categoryId;
-            }
-
-            // Only add categoryName if it's not null and not empty
-            if (item.categoryName != null && item.categoryName!.isNotEmpty) {
-              orderDetail["categoryName"] = item.categoryName;
-            }
-
-            // Only add uom if it's not null and not empty
-            if (item.uom != null && item.uom!.isNotEmpty) {
-              orderDetail["uom"] = item.uom;
-            }
-
-            return orderDetail;
-          }).toList(),
     };
   }
 
@@ -686,9 +749,23 @@ class AnimatedCartProvider extends ChangeNotifier {
       // Check KOT status
       final isKotGenerated =
           raw['isKotGenerated'] == true ||
-          raw['kotNo'] != null ||
-          raw['kotNumber'] != null;
+          (raw['kotNo'] != null &&
+              raw['kotNo'].toString().trim().isNotEmpty &&
+              raw['kotNo'].toString().trim().toLowerCase() != 'kot pending') ||
+          (raw['kotNumber'] != null &&
+              raw['kotNumber'].toString().trim().isNotEmpty);
       final kotNumber = (raw['kotNo'] ?? raw['kotNumber'] ?? '').toString();
+      final lineType = (raw['lineType'] ?? 'Item').toString();
+      final orderDetailId = raw['orderDetailId']?.toString();
+      final parentOrderDetailId = raw['parentOrderDetailId']?.toString();
+      final sizeName = raw['sizeName']?.toString();
+      final sizeId = (raw['sizeId'] as num?)?.toInt() ?? 0;
+      final orderStatusId = (raw['orderStatusId'] as num?)?.toInt();
+      final addOnsRaw = raw['addOns'] as List? ?? const [];
+      final parsedAddOns = addOnsRaw
+          .whereType<Map>()
+          .map((a) => CartAddOnSelection.fromJson(Map<String, dynamic>.from(a)))
+          .toList();
       DateTime? kotGeneratedAt;
       if (raw['kotGeneratedAt'] != null) {
         if (raw['kotGeneratedAt'] is String) {
@@ -699,7 +776,9 @@ class AnimatedCartProvider extends ChangeNotifier {
       }
 
       // Generate a unique item key so multiple items with the same productId (or multiple KOTs) don't overwrite each other
-      String itemKey = id;
+      String itemKey = (orderDetailId != null && orderDetailId.isNotEmpty)
+          ? orderDetailId
+          : id;
       int keyIndex = 1;
       while (_cartItems.containsKey(itemKey)) {
         itemKey = '${id}_$keyIndex';
@@ -720,6 +799,13 @@ class AnimatedCartProvider extends ChangeNotifier {
         categoryName: categoryName.isNotEmpty ? categoryName : null,
         uom: uom.isNotEmpty ? uom : null,
         discountPercentage: discountPercentage,
+        sizeId: sizeId,
+        sizeName: sizeName,
+        addOns: parsedAddOns,
+        lineType: lineType,
+        orderDetailId: orderDetailId,
+        parentOrderDetailId: parentOrderDetailId,
+        orderStatusId: orderStatusId,
         isKotGenerated: isKotGenerated,
         kotNumber: kotNumber.isNotEmpty ? kotNumber : null,
         kotNote: (raw['kotNote'] ?? '').toString().isNotEmpty
@@ -774,6 +860,13 @@ class AnimatedCartProvider extends ChangeNotifier {
             'categoryName': item.categoryName,
             'uom': item.uom,
             'discountPercentage': item.discountPercentage,
+            'sizeId': item.sizeId,
+            'sizeName': item.sizeName,
+            'addOns': item.addOns.map((a) => a.toJson()).toList(),
+            'lineType': item.lineType,
+            'orderDetailId': item.orderDetailId,
+            'parentOrderDetailId': item.parentOrderDetailId,
+            'orderStatusId': item.orderStatusId,
             'isKotGenerated': item.isKotGenerated,
             'kotNumber': item.kotNumber,
             'kotNote': item.kotNote,
@@ -802,6 +895,15 @@ class AnimatedCartProvider extends ChangeNotifier {
           if (itemData['kotGeneratedAt'] != null) {
             kotGeneratedAt = DateTime.tryParse(itemData['kotGeneratedAt']);
           }
+          final addOnsRaw = itemData['addOns'] as List? ?? const [];
+          final parsedAddOns = addOnsRaw
+              .whereType<Map>()
+              .map(
+                (a) => CartAddOnSelection.fromJson(
+                  Map<String, dynamic>.from(a),
+                ),
+              )
+              .toList();
 
           loadedCart[entry.key] = CartItem(
             id: itemData['id'] ?? '',
@@ -817,6 +919,13 @@ class AnimatedCartProvider extends ChangeNotifier {
             uom: itemData['uom'],
             discountPercentage:
                 (itemData['discountPercentage'] ?? 0.0).toDouble(),
+            sizeId: (itemData['sizeId'] as num?)?.toInt() ?? 0,
+            sizeName: itemData['sizeName']?.toString(),
+            addOns: parsedAddOns,
+            lineType: itemData['lineType']?.toString() ?? 'Item',
+            orderDetailId: itemData['orderDetailId']?.toString(),
+            parentOrderDetailId: itemData['parentOrderDetailId']?.toString(),
+            orderStatusId: (itemData['orderStatusId'] as num?)?.toInt(),
             isKotGenerated: itemData['isKotGenerated'] ?? false,
             kotNumber: itemData['kotNumber'],
             kotNote: itemData['kotNote'],
@@ -837,7 +946,46 @@ class AnimatedCartProvider extends ChangeNotifier {
   }
 }
 
-// Updated CartItem class with KOT status tracking
+class CartAddOnSelection {
+  final int groupId;
+  final int optionId;
+  final String optionName;
+  final double price;
+  final String optionType;
+
+  const CartAddOnSelection({
+    required this.groupId,
+    required this.optionId,
+    required this.optionName,
+    required this.price,
+    this.optionType = 'Choice',
+  });
+
+  factory CartAddOnSelection.fromJson(Map<String, dynamic> json) {
+    return CartAddOnSelection(
+      groupId: (json['groupId'] as num?)?.toInt() ?? 0,
+      optionId: (json['optionId'] as num?)?.toInt() ?? 0,
+      optionName: json['optionName']?.toString() ?? '',
+      price: (json['price'] as num?)?.toDouble() ?? 0.0,
+      optionType: json['optionType']?.toString() ?? 'Choice',
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+    'groupId': groupId,
+    'optionId': optionId,
+    'optionName': optionName,
+    'price': price,
+    'optionType': optionType,
+  };
+
+  Map<String, int> toApiAddOn() => {
+    'groupId': groupId,
+    'optionId': optionId,
+  };
+}
+
+// Updated CartItem class with KOT status, serving size, add-ons & hierarchy tracking
 class CartItem {
   String id;
   String name;
@@ -851,6 +999,13 @@ class CartItem {
   String? categoryName;
   String? uom;
   double? discountPercentage;
+  int sizeId;
+  String? sizeName;
+  List<CartAddOnSelection> addOns;
+  String lineType;
+  String? orderDetailId;
+  String? parentOrderDetailId;
+  int? orderStatusId;
   bool isKotGenerated; // Track if this item has been KOT'd
   String? kotNumber; // Store KOT number for reference
   String? kotNote; // Whole-KOT / Kitchen instruction note
@@ -869,11 +1024,37 @@ class CartItem {
     this.categoryName,
     this.uom,
     this.discountPercentage,
+    this.sizeId = 0,
+    this.sizeName,
+    this.addOns = const [],
+    this.lineType = 'Item',
+    this.orderDetailId,
+    this.parentOrderDetailId,
+    this.orderStatusId,
     this.isKotGenerated = false,
     this.kotNumber,
     this.kotNote,
     this.kotGeneratedAt,
   });
+
+  bool get isCancelled => orderStatusId == 6;
+
+  bool get isAddOnLine =>
+      lineType.toLowerCase() != 'item' ||
+      (parentOrderDetailId != null && parentOrderDetailId!.isNotEmpty);
+
+  double get unitPriceWithAddOns =>
+      price + addOns.fold(0.0, (sum, a) => sum + a.price);
+
+  Map<String, dynamic> toOrderLinePayload() => {
+    'itemId': id,
+    'sizeId': sizeId,
+    'quantity': quantity.clamp(1, 999),
+    'note': (specialNotes ?? '').trim().length > 200
+        ? (specialNotes ?? '').trim().substring(0, 200)
+        : (specialNotes ?? '').trim(),
+    'addOns': addOns.map((a) => a.toApiAddOn()).toList(),
+  };
 
   // Mark this item as KOT generated
   void markAsKotGenerated(String kotNo, {String? kotNote}) {
@@ -901,6 +1082,13 @@ class CartItem {
     String? categoryName,
     String? uom,
     double? discountPercentage,
+    int? sizeId,
+    String? sizeName,
+    List<CartAddOnSelection>? addOns,
+    String? lineType,
+    String? orderDetailId,
+    String? parentOrderDetailId,
+    int? orderStatusId,
     bool? isKotGenerated,
     String? kotNumber,
     String? kotNote,
@@ -919,6 +1107,13 @@ class CartItem {
       categoryName: categoryName ?? this.categoryName,
       uom: uom ?? this.uom,
       discountPercentage: discountPercentage ?? this.discountPercentage,
+      sizeId: sizeId ?? this.sizeId,
+      sizeName: sizeName ?? this.sizeName,
+      addOns: addOns ?? this.addOns,
+      lineType: lineType ?? this.lineType,
+      orderDetailId: orderDetailId ?? this.orderDetailId,
+      parentOrderDetailId: parentOrderDetailId ?? this.parentOrderDetailId,
+      orderStatusId: orderStatusId ?? this.orderStatusId,
       isKotGenerated: isKotGenerated ?? this.isKotGenerated,
       kotNumber: kotNumber ?? this.kotNumber,
       kotNote: kotNote ?? this.kotNote,

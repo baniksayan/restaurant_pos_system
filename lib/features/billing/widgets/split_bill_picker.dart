@@ -216,6 +216,12 @@ class SplitBillPicker extends StatelessWidget {
                 final item = items[index];
                 final id = item.orderDetailId ?? '';
                 final isSelected = selectedIds.contains(id);
+                final isAddOn = item.isAddOnLine;
+                final rawName = item.productName ?? 'Item';
+                final displayName =
+                    isAddOn && !rawName.trim().startsWith('+')
+                        ? '+ $rawName'
+                        : rawName;
                 final lineTotal =
                     (item.totPrice ??
                             ((item.itemPrice ?? 0) * (item.productQty ?? 1)))
@@ -233,6 +239,7 @@ class SplitBillPicker extends StatelessWidget {
                             },
                     borderRadius: BorderRadius.circular(10),
                     child: Container(
+                      margin: EdgeInsets.only(left: isAddOn ? 16 : 0),
                       padding: const EdgeInsets.symmetric(
                         vertical: 6,
                         horizontal: 6,
@@ -256,8 +263,8 @@ class SplitBillPicker extends StatelessWidget {
                         children: [
                           // Sleek custom selection circle
                           Container(
-                            width: 20,
-                            height: 20,
+                            width: isAddOn ? 16 : 20,
+                            height: isAddOn ? 16 : 20,
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
                               color:
@@ -274,9 +281,9 @@ class SplitBillPicker extends StatelessWidget {
                             ),
                             child:
                                 isSelected
-                                    ? const Icon(
+                                    ? Icon(
                                       Icons.check_rounded,
-                                      size: 13,
+                                      size: isAddOn ? 10 : 13,
                                       color: Colors.white,
                                     )
                                     : null,
@@ -286,17 +293,21 @@ class SplitBillPicker extends StatelessWidget {
                           // Item Name
                           Expanded(
                             child: Text(
-                              item.productName ?? 'Item',
+                              displayName,
                               style: TextStyle(
-                                fontSize: 12.5,
+                                fontSize: isAddOn ? 11.5 : 12.5,
                                 fontWeight:
-                                    isSelected
-                                        ? FontWeight.w700
-                                        : FontWeight.w600,
+                                    isAddOn
+                                        ? FontWeight.w500
+                                        : (isSelected
+                                            ? FontWeight.w700
+                                            : FontWeight.w600),
                                 color:
-                                    isSelected
-                                        ? AppColors.textPrimary
-                                        : const Color(0xFF64748B),
+                                    isAddOn
+                                        ? const Color(0xFF64748B)
+                                        : (isSelected
+                                            ? AppColors.textPrimary
+                                            : const Color(0xFF64748B)),
                                 height: 1.25,
                               ),
                             ),

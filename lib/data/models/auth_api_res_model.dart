@@ -1,3 +1,193 @@
+class RestaurantInfo {
+  final String siteId;
+  final String name;
+
+  const RestaurantInfo({required this.siteId, required this.name});
+
+  factory RestaurantInfo.fromJson(Map<String, dynamic> json) {
+    return RestaurantInfo(
+      siteId: (json['siteId'] ?? '').toString(),
+      name: (json['name'] ?? '').toString(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {'siteId': siteId, 'name': name};
+}
+
+class LookupRestaurantsData {
+  final bool chooseRestaurant;
+  final List<RestaurantInfo> restaurants;
+
+  const LookupRestaurantsData({
+    required this.chooseRestaurant,
+    required this.restaurants,
+  });
+
+  factory LookupRestaurantsData.fromJson(Map<String, dynamic> json) {
+    final rawList = json['restaurants'];
+    final restaurants = <RestaurantInfo>[];
+    if (rawList is List) {
+      for (final item in rawList) {
+        if (item is Map) {
+          restaurants.add(
+            RestaurantInfo.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+    }
+    return LookupRestaurantsData(
+      chooseRestaurant: json['chooseRestaurant'] == true,
+      restaurants: restaurants,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'chooseRestaurant': chooseRestaurant,
+        'restaurants': restaurants.map((e) => e.toJson()).toList(),
+      };
+}
+
+class LookupRestaurantsResponse {
+  final LookupRestaurantsData? data;
+  final String? message;
+  final bool? isSuccess;
+  final int? statusCode;
+
+  const LookupRestaurantsResponse({
+    this.data,
+    this.message,
+    this.isSuccess,
+    this.statusCode,
+  });
+
+  factory LookupRestaurantsResponse.fromJson(Map<String, dynamic> json) {
+    final rawData = json['data'];
+    return LookupRestaurantsResponse(
+      data: rawData is Map
+          ? LookupRestaurantsData.fromJson(Map<String, dynamic>.from(rawData))
+          : null,
+      message: json['message']?.toString(),
+      isSuccess: json['isSuccess'] as bool?,
+      statusCode: json['statusCode'] is num
+          ? (json['statusCode'] as num).toInt()
+          : null,
+    );
+  }
+}
+
+class RefreshTokenData {
+  final String posToken;
+  final String refreshToken;
+  final String tokenExpiresAt;
+
+  const RefreshTokenData({
+    required this.posToken,
+    required this.refreshToken,
+    required this.tokenExpiresAt,
+  });
+
+  factory RefreshTokenData.fromJson(Map<String, dynamic> json) {
+    return RefreshTokenData(
+      posToken: (json['posToken'] ?? '').toString(),
+      refreshToken: (json['refreshToken'] ?? '').toString(),
+      tokenExpiresAt: (json['tokenExpiresAt'] ?? '').toString(),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'posToken': posToken,
+        'refreshToken': refreshToken,
+        'tokenExpiresAt': tokenExpiresAt,
+      };
+}
+
+class RefreshTokenResponse {
+  final RefreshTokenData? data;
+  final String? message;
+  final bool? isSuccess;
+  final int? statusCode;
+
+  const RefreshTokenResponse({
+    this.data,
+    this.message,
+    this.isSuccess,
+    this.statusCode,
+  });
+
+  factory RefreshTokenResponse.fromJson(Map<String, dynamic> json) {
+    final rawData = json['data'];
+    return RefreshTokenResponse(
+      data: rawData is Map
+          ? RefreshTokenData.fromJson(Map<String, dynamic>.from(rawData))
+          : null,
+      message: json['message']?.toString(),
+      isSuccess: json['isSuccess'] as bool?,
+      statusCode: json['statusCode'] is num
+          ? (json['statusCode'] as num).toInt()
+          : null,
+    );
+  }
+}
+
+class MyRestaurantsResponse {
+  final List<RestaurantInfo> data;
+  final String? message;
+  final bool? isSuccess;
+  final int? statusCode;
+
+  const MyRestaurantsResponse({
+    required this.data,
+    this.message,
+    this.isSuccess,
+    this.statusCode,
+  });
+
+  factory MyRestaurantsResponse.fromJson(Map<String, dynamic> json) {
+    final rawData = json['data'];
+    final items = <RestaurantInfo>[];
+    if (rawData is List) {
+      for (final item in rawData) {
+        if (item is Map) {
+          items.add(RestaurantInfo.fromJson(Map<String, dynamic>.from(item)));
+        }
+      }
+    }
+    return MyRestaurantsResponse(
+      data: items,
+      message: json['message']?.toString(),
+      isSuccess: json['isSuccess'] as bool?,
+      statusCode: json['statusCode'] is num
+          ? (json['statusCode'] as num).toInt()
+          : null,
+    );
+  }
+}
+
+class LogoutResponse {
+  final dynamic data;
+  final String? message;
+  final bool? isSuccess;
+  final int? statusCode;
+
+  const LogoutResponse({
+    this.data,
+    this.message,
+    this.isSuccess,
+    this.statusCode,
+  });
+
+  factory LogoutResponse.fromJson(Map<String, dynamic> json) {
+    return LogoutResponse(
+      data: json['data'],
+      message: json['message']?.toString(),
+      isSuccess: json['isSuccess'] as bool?,
+      statusCode: json['statusCode'] is num
+          ? (json['statusCode'] as num).toInt()
+          : null,
+    );
+  }
+}
+
 class AuthApiResModel {
   Data? data;
   String? message;
@@ -33,6 +223,10 @@ class Data {
   List<BindParentMenu>? bindParentMenu;
   List<BindMenu>? bindMenu;
   String? posToken;
+  String? refreshToken;
+  String? tokenExpiresAt;
+  String? siteId;
+  String? restaurantName;
   List<Location>? location;
 
   Data({
@@ -43,45 +237,79 @@ class Data {
     this.bindParentMenu,
     this.bindMenu,
     this.posToken,
+    this.refreshToken,
+    this.tokenExpiresAt,
+    this.siteId,
+    this.restaurantName,
     this.location,
   });
 
   Data.fromJson(Map<String, dynamic> json) {
-    userDetails =
-        json['userDetails'] != null
-            ? UserDetails.fromJson(json['userDetails'])
-            : null;
-    if (json['roles'] != null) {
+    final rawUserDetails = json['userDetails'];
+    userDetails = rawUserDetails is Map
+        ? UserDetails.fromJson(Map<String, dynamic>.from(rawUserDetails))
+        : null;
+    if (json['roles'] is List) {
       roles = <Roles>[];
-      json['roles'].forEach((v) {
-        roles!.add(Roles.fromJson(v));
-      });
+      for (final v in (json['roles'] as List)) {
+        if (v is Roles) {
+          roles!.add(v);
+        } else if (v is Map) {
+          roles!.add(Roles.fromJson(Map<String, dynamic>.from(v)));
+        }
+      }
     }
-    if (json['permissionModuleList'] != null) {
+    if (json['permissionModuleList'] is List) {
       permissionModuleList = <PermissionModuleList>[];
-      json['permissionModuleList'].forEach((v) {
-        permissionModuleList!.add(PermissionModuleList.fromJson(v));
-      });
+      for (final v in (json['permissionModuleList'] as List)) {
+        if (v is PermissionModuleList) {
+          permissionModuleList!.add(v);
+        } else if (v is Map) {
+          permissionModuleList!.add(
+            PermissionModuleList.fromJson(Map<String, dynamic>.from(v)),
+          );
+        }
+      }
     }
-    if (json['permissionMenuList'] != null) {
+    if (json['permissionMenuList'] is List) {
       permissionMenuList = <PermissionMenuList>[];
-      json['permissionMenuList'].forEach((v) {
-        permissionMenuList!.add(PermissionMenuList.fromJson(v));
-      });
+      for (final v in (json['permissionMenuList'] as List)) {
+        if (v is PermissionMenuList) {
+          permissionMenuList!.add(v);
+        } else if (v is Map) {
+          permissionMenuList!.add(
+            PermissionMenuList.fromJson(Map<String, dynamic>.from(v)),
+          );
+        }
+      }
     }
-    if (json['bindParentMenu'] != null) {
+    if (json['bindParentMenu'] is List) {
       bindParentMenu = <BindParentMenu>[];
-      json['bindParentMenu'].forEach((v) {
-        bindParentMenu!.add(BindParentMenu.fromJson(v));
-      });
+      for (final v in (json['bindParentMenu'] as List)) {
+        if (v is BindParentMenu) {
+          bindParentMenu!.add(v);
+        } else if (v is Map) {
+          bindParentMenu!.add(
+            BindParentMenu.fromJson(Map<String, dynamic>.from(v)),
+          );
+        }
+      }
     }
-    if (json['bindMenu'] != null) {
+    if (json['bindMenu'] is List) {
       bindMenu = <BindMenu>[];
-      json['bindMenu'].forEach((v) {
-        bindMenu!.add(BindMenu.fromJson(v));
-      });
+      for (final v in (json['bindMenu'] as List)) {
+        if (v is BindMenu) {
+          bindMenu!.add(v);
+        } else if (v is Map) {
+          bindMenu!.add(BindMenu.fromJson(Map<String, dynamic>.from(v)));
+        }
+      }
     }
-    posToken = json['posToken'];
+    posToken = json['posToken']?.toString();
+    refreshToken = json['refreshToken']?.toString();
+    tokenExpiresAt = json['tokenExpiresAt']?.toString();
+    siteId = json['siteId']?.toString();
+    restaurantName = json['restaurantName']?.toString();
     final locList = json['location'] ?? json['locations'] ?? json['outlets'] ?? json['outlet'];
     if (locList != null) {
       location = <Location>[];
@@ -126,6 +354,10 @@ class Data {
       data['bindMenu'] = bindMenu!.map((v) => v.toJson()).toList();
     }
     data['posToken'] = posToken;
+    data['refreshToken'] = refreshToken;
+    data['tokenExpiresAt'] = tokenExpiresAt;
+    data['siteId'] = siteId;
+    data['restaurantName'] = restaurantName;
     if (location != null) {
       data['location'] = location!.map((v) => v.toJson()).toList();
     }
@@ -138,7 +370,6 @@ class UserDetails {
   int? companyId;
   String? email;
   String? userName;
-  String? password;
   String? firstName;
   String? middleName;
   String? lastName;
@@ -160,7 +391,6 @@ class UserDetails {
   bool? isCustomer;
   String? phoneCode;
   String? userPhoneCountryCode;
-  String? apiKey;
   String? companySiteUrl;
   bool? isKotNeeded;
 
@@ -169,7 +399,6 @@ class UserDetails {
     this.companyId,
     this.email,
     this.userName,
-    this.password,
     this.firstName,
     this.middleName,
     this.lastName,
@@ -191,41 +420,40 @@ class UserDetails {
     this.isCustomer,
     this.phoneCode,
     this.userPhoneCountryCode,
-    this.apiKey,
     this.companySiteUrl,
     this.isKotNeeded,
   });
 
   UserDetails.fromJson(Map<String, dynamic> json) {
-    userId = json['userId'];
-    companyId = json['companyId'];
-    email = json['email'];
-    userName = json['userName'];
-    password = json['password'];
-    firstName = json['firstName'];
-    middleName = json['middleName'];
-    lastName = json['lastName'];
-    address = json['address'];
-    address2 = json['address2'];
-    city = json['city'];
-    state = json['state'];
-    stateCode = json['stateCode'];
-    country = json['country'];
-    countryCode = json['countryCode'];
-    postalCode = json['postalCode'];
-    phone = json['phone'];
-    imagePath = json['imagePath'];
-    isActive = json['isActive'];
-    createdDate = json['createdDate'];
-    createdBy = json['createdBy'];
-    modifiedDate = json['modifiedDate'];
-    modifiedBy = json['modifiedBy'];
-    isCustomer = json['isCustomer'];
-    phoneCode = json['phoneCode'];
-    userPhoneCountryCode = json['userPhoneCountryCode'];
-    apiKey = json['apiKey'];
-    companySiteUrl = json['companySiteUrl'];
-    isKotNeeded = json['isKotNeeded'];
+    userId = json['userId']?.toString();
+    companyId = json['companyId'] is num
+        ? (json['companyId'] as num).toInt()
+        : int.tryParse(json['companyId']?.toString() ?? '');
+    email = json['email']?.toString();
+    userName = json['userName']?.toString();
+    firstName = json['firstName']?.toString();
+    middleName = json['middleName']?.toString();
+    lastName = json['lastName']?.toString();
+    address = json['address']?.toString();
+    address2 = json['address2']?.toString();
+    city = json['city']?.toString();
+    state = json['state']?.toString();
+    stateCode = json['stateCode']?.toString();
+    country = json['country']?.toString();
+    countryCode = json['countryCode']?.toString();
+    postalCode = json['postalCode']?.toString();
+    phone = json['phone']?.toString();
+    imagePath = json['imagePath']?.toString();
+    isActive = json['isActive'] as bool?;
+    createdDate = json['createdDate']?.toString();
+    createdBy = json['createdBy']?.toString();
+    modifiedDate = json['modifiedDate']?.toString();
+    modifiedBy = json['modifiedBy']?.toString();
+    isCustomer = json['isCustomer'] as bool?;
+    phoneCode = json['phoneCode']?.toString();
+    userPhoneCountryCode = json['userPhoneCountryCode']?.toString();
+    companySiteUrl = json['companySiteUrl']?.toString();
+    isKotNeeded = json['isKotNeeded'] as bool?;
   }
 
   Map<String, dynamic> toJson() {
@@ -234,7 +462,6 @@ class UserDetails {
     data['companyId'] = companyId;
     data['email'] = email;
     data['userName'] = userName;
-    data['password'] = password;
     data['firstName'] = firstName;
     data['middleName'] = middleName;
     data['lastName'] = lastName;
@@ -256,7 +483,6 @@ class UserDetails {
     data['isCustomer'] = isCustomer;
     data['phoneCode'] = phoneCode;
     data['userPhoneCountryCode'] = userPhoneCountryCode;
-    data['apiKey'] = apiKey;
     data['companySiteUrl'] = companySiteUrl;
     data['isKotNeeded'] = isKotNeeded;
     return data;
@@ -271,9 +497,9 @@ class Roles {
   Roles({this.roleMappingId, this.roleId, this.roleName});
 
   Roles.fromJson(Map<String, dynamic> json) {
-    roleMappingId = json['roleMappingId'];
-    roleId = json['roleId'];
-    roleName = json['roleName'];
+    roleMappingId = json['roleMappingId']?.toString();
+    roleId = json['roleId']?.toString();
+    roleName = json['roleName']?.toString();
   }
 
   Map<String, dynamic> toJson() {
@@ -292,8 +518,10 @@ class PermissionModuleList {
   PermissionModuleList({this.moduleName, this.parentMenuId});
 
   PermissionModuleList.fromJson(Map<String, dynamic> json) {
-    moduleName = json['moduleName'];
-    parentMenuId = json['parentMenuId'];
+    moduleName = json['moduleName']?.toString();
+    parentMenuId = json['parentMenuId'] is num
+        ? (json['parentMenuId'] as num).toInt()
+        : int.tryParse(json['parentMenuId']?.toString() ?? '');
   }
 
   Map<String, dynamic> toJson() {
@@ -324,13 +552,19 @@ class PermissionMenuList {
   });
 
   PermissionMenuList.fromJson(Map<String, dynamic> json) {
-    menuId = json['menuId'];
-    menuName = json['menuName'];
-    isActive = json['isActive'];
-    displayOrder = json['displayOrder'];
-    moduleName = json['moduleName'];
-    url = json['url'];
-    parentMenuId = json['parentMenuId'];
+    menuId = json['menuId'] is num
+        ? (json['menuId'] as num).toInt()
+        : int.tryParse(json['menuId']?.toString() ?? '');
+    menuName = json['menuName']?.toString();
+    isActive = json['isActive'] as bool?;
+    displayOrder = json['displayOrder'] is num
+        ? (json['displayOrder'] as num).toInt()
+        : int.tryParse(json['displayOrder']?.toString() ?? '');
+    moduleName = json['moduleName']?.toString();
+    url = json['url']?.toString();
+    parentMenuId = json['parentMenuId'] is num
+        ? (json['parentMenuId'] as num).toInt()
+        : int.tryParse(json['parentMenuId']?.toString() ?? '');
   }
 
   Map<String, dynamic> toJson() {
@@ -353,8 +587,10 @@ class BindParentMenu {
   BindParentMenu({this.parentMenuId, this.parentMenu});
 
   BindParentMenu.fromJson(Map<String, dynamic> json) {
-    parentMenuId = json['parentMenuId'];
-    parentMenu = json['parentMenu'];
+    parentMenuId = json['parentMenuId'] is num
+        ? (json['parentMenuId'] as num).toInt()
+        : int.tryParse(json['parentMenuId']?.toString() ?? '');
+    parentMenu = json['parentMenu']?.toString();
   }
 
   Map<String, dynamic> toJson() {
@@ -372,8 +608,10 @@ class BindMenu {
   BindMenu({this.menuId, this.menuName});
 
   BindMenu.fromJson(Map<String, dynamic> json) {
-    menuId = json['menuId'];
-    menuName = json['menuName'];
+    menuId = json['menuId'] is num
+        ? (json['menuId'] as num).toInt()
+        : int.tryParse(json['menuId']?.toString() ?? '');
+    menuName = json['menuName']?.toString();
   }
 
   Map<String, dynamic> toJson() {

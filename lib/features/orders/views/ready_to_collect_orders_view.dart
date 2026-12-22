@@ -28,11 +28,13 @@ class ReadyToCollectOrdersView extends StatefulWidget {
       _ReadyToCollectOrdersViewState();
 }
 
-class _ReadyToCollectOrdersViewState extends State<ReadyToCollectOrdersView> {
+class _ReadyToCollectOrdersViewState extends State<ReadyToCollectOrdersView>
+    with WidgetsBindingObserver {
   late PageController _pageController;
   late TextEditingController _searchController;
   late int _currentTabIndex;
   final Set<String> _confirming = {};
+  ReadyToCollectProvider? _readyProvider;
 
   final List<_PassTabItem> _tabs = [
     _PassTabItem(
@@ -50,18 +52,42 @@ class _ReadyToCollectOrdersViewState extends State<ReadyToCollectOrdersView> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _currentTabIndex = widget.initialTabIndex;
     _pageController = PageController(initialPage: _currentTabIndex);
     _searchController = TextEditingController();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final provider = context.read<ReadyToCollectProvider>();
+      _readyProvider = provider;
       provider.changeTabIndex(_currentTabIndex);
       provider.fetchOrders();
+      provider.startPolling();
     });
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final provider = _readyProvider;
+    if (provider == null) return;
+    switch (state) {
+      case AppLifecycleState.resumed:
+        provider.fetchOrders(silent: true);
+        provider.startPolling();
+        break;
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        provider.stopPolling();
+        break;
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _readyProvider?.stopPolling();
     _pageController.dispose();
     _searchController.dispose();
     super.dispose();
@@ -1629,11 +1655,29 @@ class _ReadyToCollectCard extends StatelessWidget {
     }
 
     final hasNote = cleanItemNote.isNotEmpty;
+    final isAddOn = item.isAddOnLine;
+    final cleanName =
+        isAddOn && !item.name.trim().startsWith('+')
+            ? '+ ${item.name.trim()}'
+            : item.name.trim();
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4.5),
+      padding: EdgeInsets.only(
+        top: isAddOn ? 2.5 : 4.5,
+        bottom: isAddOn ? 2.5 : 4.5,
+        left: isAddOn ? 24 : 0,
+      ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
+          if (isAddOn)
+            const Padding(
+              padding: EdgeInsets.only(right: 6),
+              child: Icon(
+                Icons.subdirectory_arrow_right_rounded,
+                size: 16,
+                color: Color(0xFF64748B),
+              ),
+            ),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
             decoration: BoxDecoration(
@@ -1645,8 +1689,8 @@ class _ReadyToCollectCard extends StatelessWidget {
             ),
             child: Text(
               '${item.quantity}×',
-              style: const TextStyle(
-                fontSize: 13,
+              style: TextStyle(
+                fontSize: isAddOn ? 12 : 13,
                 fontWeight: FontWeight.w800,
                 color: AppColors.primaryDark,
               ),
@@ -1659,10 +1703,10 @@ class _ReadyToCollectCard extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  item.name,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
+                  cleanName,
+                  style: TextStyle(
+                    fontSize: isAddOn ? 13 : 14,
+                    fontWeight: isAddOn ? FontWeight.w600 : FontWeight.w700,
                     color: AppColors.textPrimary,
                     letterSpacing: -0.2,
                   ),
@@ -2004,11 +2048,29 @@ class _ServedKotCard extends StatelessWidget {
     }
 
     final hasNote = cleanItemNote.isNotEmpty;
+    final isAddOn = item.isAddOnLine;
+    final cleanName =
+        isAddOn && !item.name.trim().startsWith('+')
+            ? '+ ${item.name.trim()}'
+            : item.name.trim();
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4.5),
+      padding: EdgeInsets.only(
+        top: isAddOn ? 2.5 : 4.5,
+        bottom: isAddOn ? 2.5 : 4.5,
+        left: isAddOn ? 24 : 0,
+      ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
+          if (isAddOn)
+            const Padding(
+              padding: EdgeInsets.only(right: 6),
+              child: Icon(
+                Icons.subdirectory_arrow_right_rounded,
+                size: 16,
+                color: Color(0xFF64748B),
+              ),
+            ),
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
             decoration: BoxDecoration(
@@ -2020,10 +2082,10 @@ class _ServedKotCard extends StatelessWidget {
             ),
             child: Text(
               '${item.quantity}×',
-              style: const TextStyle(
-                fontSize: 13,
+              style: TextStyle(
+                fontSize: isAddOn ? 12 : 13,
                 fontWeight: FontWeight.w800,
-                color: Color(0xFF475569),
+                color: const Color(0xFF475569),
               ),
             ),
           ),
@@ -2034,10 +2096,10 @@ class _ServedKotCard extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  item.name,
-                  style: const TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
+                  cleanName,
+                  style: TextStyle(
+                    fontSize: isAddOn ? 13 : 14,
+                    fontWeight: isAddOn ? FontWeight.w600 : FontWeight.w700,
                     color: AppColors.textPrimary,
                     letterSpacing: -0.2,
                   ),

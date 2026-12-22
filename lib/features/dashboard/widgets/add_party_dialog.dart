@@ -2,6 +2,8 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/core/utils/haptic_helper.dart';
+import 'package:restaurant_pos_system/data/local/hive_service.dart';
+import 'package:restaurant_pos_system/data/remote/api_service.dart';
 
 /// What a new party on a table is opened with.
 ///
@@ -12,11 +14,19 @@ class PartyDetails {
   final int adults;
   final int children;
   final String customerName;
+  final String? waiterId;
+  final String? waiterName;
+  final String? customerId;
+  final String? customerPhone;
 
   const PartyDetails({
     required this.adults,
     this.children = 0,
     this.customerName = '',
+    this.waiterId,
+    this.waiterName,
+    this.customerId,
+    this.customerPhone,
   });
 
   int get totalGuests => adults + children;
@@ -86,6 +96,13 @@ class _AddPartyDialogState extends State<AddPartyDialog> {
   int _adults = 1;
   int _children = 0;
   final TextEditingController _nameController = TextEditingController();
+  List<Map<String, dynamic>> _waiters = [];
+  String? _selectedWaiterId;
+  String? _selectedWaiterName;
+  List<Map<String, dynamic>> _customerMatches = [];
+  bool _searchingCustomer = false;
+  String? _selectedCustomerId;
+  String? _selectedCustomerPhone;
 
   /// Seats left once this party is added, or null when capacity is unknown.
   int? get _remainingSeats {
@@ -97,9 +114,39 @@ class _AddPartyDialogState extends State<AddPartyDialog> {
   void initState() {
     super.initState();
     _nameController.addListener(_onNameChanged);
+    _loadWaiters();
+  }
+
+  Future<void> _loadWaiters() async {
+    try {
+      final outletId = HiveService.getOutletId();
+      if (outletId == null || outletId <= 0) return;
+      final list = await ApiService.getWaiterList(outletId: outletId);
+      if (!mounted || list.isEmpty) return;
+      setState(() => _waiters = list);
+    } catch (_) {}
+  }
+
+  Future<void> _searchCustomersByName() async {
+    final query = _nameController.text.trim();
+    if (query.length < 2) return;
+    setState(() => _searchingCustomer = true);
+    try {
+      final matches = await ApiService.getCustomerByName(customerName: query);
+      if (mounted) {
+        setState(() => _customerMatches = matches);
+      }
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _searchingCustomer = false);
+    }
   }
 
   void _onNameChanged() {
+    if (_selectedCustomerId != null) {
+      _selectedCustomerId = null;
+      _selectedCustomerPhone = null;
+    }
     if (mounted) setState(() {});
   }
 
@@ -118,6 +165,10 @@ class _AddPartyDialogState extends State<AddPartyDialog> {
         adults: _adults,
         children: _children,
         customerName: _nameController.text.trim(),
+        waiterId: _selectedWaiterId,
+        waiterName: _selectedWaiterName,
+        customerId: _selectedCustomerId,
+        customerPhone: _selectedCustomerPhone,
       ),
     );
   }
@@ -310,6 +361,42 @@ class _AddPartyDialogState extends State<AddPartyDialog> {
                                         isDark,
                                         isKeyboardOpen: isKeyboardOpen,
                                       ),
+                                      if (_customerMatches.isNotEmpty) ...[
+                                        const SizedBox(height: 8),
+                                        Wrap(
+                                          spacing: 6,
+                                          runSpacing: 6,
+                                          children: _customerMatches.take(5).map((c) {
+                                            final cName =
+                                                (c['customerName'] ?? '').toString().trim();
+                                            final phone =
+                                                (c['contactNo'] ?? '').toString().trim();
+                                            final cid =
+                                                (c['customerId'] ?? '').toString().trim();
+                                            return ActionChip(
+                                              visualDensity: VisualDensity.compact,
+                                              label: Text(
+                                                phone.isNotEmpty ? '$cName · $phone' : cName,
+                                                style: const TextStyle(fontSize: 11.5),
+                                              ),
+                                              onPressed: () {
+                                                setState(() {
+                                                  _nameController.text = cName;
+                                                  _selectedCustomerId =
+                                                      cid.isNotEmpty ? cid : null;
+                                                  _selectedCustomerPhone =
+                                                      phone.isNotEmpty ? phone : null;
+                                                  _customerMatches = [];
+                                                });
+                                              },
+                                            );
+                                          }).toList(),
+                                        ),
+                                      ],
+                                      if (_waiters.isNotEmpty) ...[
+                                        SizedBox(height: isKeyboardOpen ? 8 : 12),
+                                        _buildWaiterDropdown(isDark),
+                                      ],
                                       SizedBox(
                                         height: isKeyboardOpen ? 10 : 16,
                                       ),
@@ -751,17 +838,40 @@ class _AddPartyDialogState extends State<AddPartyDialog> {
             size: isKeyboardOpen ? 18 : 20,
             color: isDark ? const Color(0xFF94A3B8) : AppColors.primary,
           ),
-          suffixIcon:
-              _nameController.text.isNotEmpty
-                  ? IconButton(
-                    icon: const Icon(Icons.clear_rounded, size: 16),
-                    color:
-                        isDark ? const Color(0xFF94A3B8) : AppColors.textHint,
-                    onPressed: () {
-                      _nameController.clear();
-                    },
-                  )
-                  : null,
+          suffixIcon: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_searchingCustomer)
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 10),
+                  child: SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                )
+              else if (_nameController.text.trim().length >= 2)
+                IconButton(
+                  tooltip: 'Search customer by name',
+                  icon: const Icon(Icons.person_search_rounded, size: 18),
+                  color: AppColors.primary,
+                  onPressed: _searchCustomersByName,
+                ),
+              if (_nameController.text.isNotEmpty)
+                IconButton(
+                  icon: const Icon(Icons.clear_rounded, size: 16),
+                  color: isDark ? const Color(0xFF94A3B8) : AppColors.textHint,
+                  onPressed: () {
+                    _nameController.clear();
+                    setState(() {
+                      _customerMatches = [];
+                      _selectedCustomerId = null;
+                      _selectedCustomerPhone = null;
+                    });
+                  },
+                ),
+            ],
+          ),
           filled: false,
           isDense: true,
           contentPadding: EdgeInsets.symmetric(
@@ -774,6 +884,66 @@ class _AddPartyDialogState extends State<AddPartyDialog> {
             borderRadius: BorderRadius.circular(16),
             borderSide: const BorderSide(color: AppColors.primary, width: 1.6),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWaiterDropdown(bool isDark) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+      decoration: BoxDecoration(
+        color:
+            isDark
+                ? const Color(0xFF1E293B).withValues(alpha: 0.45)
+                : Colors.white.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color:
+              isDark
+                  ? Colors.white.withValues(alpha: 0.12)
+                  : Colors.white.withValues(alpha: 0.85),
+          width: 1.2,
+        ),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String?>(
+          value: _selectedWaiterId,
+          isExpanded: true,
+          hint: Text(
+            'Assign server / waiter (optional)',
+            style: TextStyle(
+              fontSize: 13,
+              color: isDark ? const Color(0xFF94A3B8) : AppColors.textHint,
+            ),
+          ),
+          items: [
+            const DropdownMenuItem<String?>(
+              value: null,
+              child: Text('Default (Signed-in staff)', style: TextStyle(fontSize: 13)),
+            ),
+            ..._waiters.map((w) {
+              final id = (w['waiterId'] ?? '').toString().trim();
+              final name = (w['waiterName'] ?? '').toString().trim();
+              return DropdownMenuItem<String?>(
+                value: id.isNotEmpty ? id : null,
+                child: Text(
+                  name.isNotEmpty ? name : 'Waiter',
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              );
+            }),
+          ],
+          onChanged: (val) {
+            final match =
+                _waiters
+                    .where((w) => (w['waiterId'] ?? '').toString().trim() == val)
+                    .firstOrNull;
+            setState(() {
+              _selectedWaiterId = val;
+              _selectedWaiterName = match?['waiterName']?.toString().trim();
+            });
+          },
         ),
       ),
     );

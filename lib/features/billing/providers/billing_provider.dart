@@ -138,8 +138,13 @@ class BillingProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  // Load payment modes from API
-  Future<void> loadPaymentModes() async {
+  // Load payment modes from API (pre-cached at startup unless forceRefresh)
+  Future<void> loadPaymentModes({bool forceRefresh = false}) async {
+    if (!forceRefresh &&
+        (_paymentModes.isNotEmpty || _isLoadingPaymentModes)) {
+      return;
+    }
+
     _isLoadingPaymentModes = true;
     _errorMessage = null;
     notifyListeners();
@@ -232,11 +237,14 @@ class BillingProvider extends ChangeNotifier {
     String? customerFirstNameOverride,
     String? customerLastNameOverride,
     String? customerIdOverride,
-    // Tenders taken before the bill exists — SP_CreateBill accepts payment
+    // Details taken before the bill exists — SP_CreateBill accepts payment
     // details inline and settles the bill in the same call SP_SavePayment
     // would otherwise need a second round-trip for. Empty means "bill now,
     // collect payment later" (unchanged pay-later behaviour).
     List<PaymentDetail> paymentDetails = const [],
+    int discountPercBillHd = 0,
+    int splDisPer = 0,
+    String splDisReason = '',
   }) async {
     _isGenerating = true;
     _errorMessage = null;
@@ -245,6 +253,13 @@ class BillingProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
+      final safeDiscountPerc = discountPercBillHd.clamp(0, 100);
+      final safeSplDisPer = splDisPer.clamp(0, 100);
+      final trimmedSplReason = splDisReason.trim();
+      if (safeSplDisPer > 0 && trimmedSplReason.isEmpty) {
+        throw Exception('Please provide a reason for the special discount.');
+      }
+
       debugPrint('=== BILL GENERATION DEBUG START ===');
       debugPrint('BillingProvider - Order Number: $orderNumber');
       debugPrint('BillingProvider - Order ID: $orderId');
@@ -286,10 +301,13 @@ class BillingProvider extends ChangeNotifier {
           );
           debugPrint('Order Detail ID: ${orderDetail.orderDetailId}');
         } else {
+          final msg = (orderDetailResponse?.message ?? '').trim();
           debugPrint(
-            'BillingProvider - ERROR: Failed to get order details for bill',
+            'BillingProvider - ERROR: Failed to get order details for bill: $msg',
           );
-          throw Exception('Failed to get order details for bill');
+          throw Exception(
+            msg.isNotEmpty ? msg : 'Failed to get order details for bill',
+          );
         }
       } else {
         debugPrint('BillingProvider - No orderId provided, skipping Step 1');
@@ -401,11 +419,11 @@ class BillingProvider extends ChangeNotifier {
           contactNo: effectivePhone,
           paidAmount: paidAmountTotal.toStringAsFixed(2),
           paymentModeId: effectivePaymentModeId,
-          discountPercBillHd: 0,
+          discountPercBillHd: safeDiscountPerc,
           customerIdUI: customerId,
           itemList: itemList,
-          splDisPer: 0,
-          splDisReason: "",
+          splDisPer: safeSplDisPer,
+          splDisReason: trimmedSplReason,
           outletId:
               HiveService.getOutletId() ??
               0, // No fallback - validation will catch this
@@ -476,8 +494,9 @@ class BillingProvider extends ChangeNotifier {
             'Return To Customer: ${CurrencyConstants.symbol}${billResponse.data?.returnToCustomer}',
           );
         } else {
-          debugPrint('BillingProvider - ERROR: Failed to create bill via API');
-          throw Exception('Failed to create bill via API');
+          final msg = (billResponse?.message ?? '').trim();
+          debugPrint('BillingProvider - ERROR: Failed to create bill via API: $msg');
+          throw Exception(msg.isNotEmpty ? msg : 'Failed to create bill via API');
         }
       } else {
         // Fallback - create bill without full order flow (for legacy/simple billing)
@@ -495,12 +514,12 @@ class BillingProvider extends ChangeNotifier {
           contactNo: effectivePhone,
           paidAmount: paidAmountTotal.toStringAsFixed(2),
           paymentModeId: effectivePaymentModeId,
-          discountPercBillHd: 0,
+          discountPercBillHd: safeDiscountPerc,
           customerIdUI: customerId,
           itemList:
               "", // Empty for now - might need to generate from cart items
-          splDisPer: 0,
-          splDisReason: "",
+          splDisPer: safeSplDisPer,
+          splDisReason: trimmedSplReason,
           outletId:
               HiveService.getOutletId() ??
               0, // No fallback - validation will catch this
@@ -575,10 +594,11 @@ class BillingProvider extends ChangeNotifier {
             'Return To Customer: ${CurrencyConstants.symbol}${billResponse.data?.returnToCustomer}',
           );
         } else {
+          final msg = (billResponse?.message ?? '').trim();
           debugPrint(
-            'BillingProvider - ERROR: Failed to create fallback bill via API',
+            'BillingProvider - ERROR: Failed to create fallback bill via API: $msg',
           );
-          throw Exception('Failed to create bill via API');
+          throw Exception(msg.isNotEmpty ? msg : 'Failed to create bill via API');
         }
       }
 
@@ -601,7 +621,8 @@ class BillingProvider extends ChangeNotifier {
       String? realBillNo;
       String? realCustomerName;
       String? realCustomerPhone;
-      double realDiscountAmount = 0;
+      double realDiscountAmount =
+          subtotal * (((safeDiscountPerc + safeSplDisPer).clamp(0, 100)) / 100.0);
       List<receipt.PaymentDetail>? realPayments;
       DateTime billTimestamp = DateTime.now();
       if (_billId != null && _billId!.isNotEmpty) {
@@ -683,8 +704,11 @@ class BillingProvider extends ChangeNotifier {
               }
             }
             realCustomerPhone = billData.billHeadDt.custMobNo;
-            realDiscountAmount =
+            final serverDisc =
                 billData.billHeadDt.discountAmnt + billData.billHeadDt.specDisAmt;
+            if (serverDisc > 0.004 || realDiscountAmount <= 0.004) {
+              realDiscountAmount = serverDisc;
+            }
             realPayments = billData.paymentDetail;
             billTimestamp = billData.billHeadDt.resolveEffectiveBillDate(
               billId: _billId,
@@ -718,6 +742,14 @@ class BillingProvider extends ChangeNotifier {
                           cartItems.isNotEmpty ? cartItems.first.tableId : '',
                       tableName:
                           cartItems.isNotEmpty ? cartItems.first.tableName : '',
+                      uom: o.uom.isNotEmpty ? o.uom : null,
+                      sizeName: o.sizeName,
+                      orderDetailId: o.orderDetailId,
+                      parentOrderDetailId: o.parentOrderDetailId,
+                      lineType:
+                          (o.lineType != null && o.lineType!.trim().isNotEmpty)
+                              ? o.lineType!.trim()
+                              : 'Item',
                     ),
                   )
                   .toList()
@@ -754,7 +786,8 @@ class BillingProvider extends ChangeNotifier {
       notifyListeners();
       return billBytes;
     } catch (e) {
-      _errorMessage = 'Error generating bill: $e';
+      final raw = e.toString();
+      _errorMessage = raw.startsWith('Exception: ') ? raw.substring(11) : raw;
       _isGenerating = false;
       notifyListeners();
       debugPrint('=== BILL GENERATION ERROR ===');

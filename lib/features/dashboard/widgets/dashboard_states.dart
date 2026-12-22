@@ -246,21 +246,37 @@ class DashboardErrorState extends StatelessWidget {
 class DashboardEmptyState extends StatelessWidget {
   final String selectedLocation;
   final VoidCallback onChangeLocation;
+  final String? channelDisplayName;
+  final bool isTableChannel;
 
   const DashboardEmptyState({
     super.key,
     required this.selectedLocation,
     required this.onChangeLocation,
+    this.channelDisplayName,
+    this.isTableChannel = true,
   });
 
   @override
   Widget build(BuildContext context) {
+    final label =
+        (channelDisplayName != null && channelDisplayName!.trim().isNotEmpty)
+            ? channelDisplayName!.trim()
+            : 'channels';
     return Center(
       child: EmptyStateWidget(
-        icon: Icons.table_restaurant_outlined,
-        title: AppStrings.dashboard.noTablesFound,
+        icon:
+            isTableChannel
+                ? Icons.table_restaurant_outlined
+                : Icons.storefront_outlined,
+        title:
+            isTableChannel
+                ? AppStrings.dashboard.noTablesFound
+                : 'No $label Found',
         description:
-            'We couldn\'t find any tables registered for $selectedLocation.',
+            isTableChannel
+                ? 'We couldn\'t find any tables registered for $selectedLocation.'
+                : 'We couldn\'t find any ${label.toLowerCase()} channels registered for $selectedLocation.',
         action: ElevatedButton.icon(
           onPressed: onChangeLocation,
           icon: const Icon(Icons.location_on, size: 16),

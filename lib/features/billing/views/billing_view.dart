@@ -14,6 +14,7 @@ import '../widgets/bill_pdf_viewer_dialog.dart';
 import '../utils/bill_item_merger.dart';
 import 'package:restaurant_pos_system/core/constants/app_strings.dart';
 import 'package:restaurant_pos_system/core/utils/snackbar_helper.dart';
+import 'package:restaurant_pos_system/features/day_end/providers/day_end_provider.dart';
 
 typedef BillingView = BillingPage;
 
@@ -40,6 +41,14 @@ class BillingPage extends StatefulWidget {
 class _BillingPageState extends State<BillingPage> {
   final _formKey = GlobalKey<FormState>();
   final _phoneController = TextEditingController();
+  final _billDiscountController = TextEditingController();
+  final _specialDiscountController = TextEditingController();
+  final _specialReasonController = TextEditingController();
+
+  int get _billDiscountPercent =>
+      (int.tryParse(_billDiscountController.text.trim()) ?? 0).clamp(0, 100);
+  int get _specialDiscountPercent =>
+      (int.tryParse(_specialDiscountController.text.trim()) ?? 0).clamp(0, 100);
 
   @override
   void initState() {
@@ -62,6 +71,9 @@ class _BillingPageState extends State<BillingPage> {
   @override
   void dispose() {
     _phoneController.dispose();
+    _billDiscountController.dispose();
+    _specialDiscountController.dispose();
+    _specialReasonController.dispose();
     // Clear billId when leaving billing page to ensure clean state
     WidgetsBinding.instance.addPostFrameCallback((_) {
       try {
@@ -78,11 +90,19 @@ class _BillingPageState extends State<BillingPage> {
     return Consumer2<BillingProvider, TaxProvider>(
       builder: (context, billingProvider, taxProvider, child) {
         final subtotal = billingProvider.calculateSubtotal(widget.cartItems);
+        final discAmt =
+            subtotal *
+            ((_billDiscountPercent + _specialDiscountPercent).clamp(0, 100) /
+                100.0);
+        final taxableSubtotal = (subtotal - discAmt).clamp(0.0, subtotal);
         final gstAmount = billingProvider.calculateGST(
-          subtotal,
+          taxableSubtotal,
           taxProvider.totalGstPercentage,
         );
-        final total = billingProvider.calculateTotal(subtotal, gstAmount);
+        final total = billingProvider.calculateTotal(
+          taxableSubtotal,
+          gstAmount,
+        );
 
         return Scaffold(
           backgroundColor: Colors.grey[50],
@@ -120,6 +140,8 @@ class _BillingPageState extends State<BillingPage> {
                       gstAmount: gstAmount,
                       total: total,
                     ),
+                    const SizedBox(height: 16),
+                    _buildDiscountCard(),
                     const SizedBox(height: 20),
                     _buildPaymentModeSelector(billingProvider),
                     const SizedBox(height: 20),
@@ -246,6 +268,86 @@ class _BillingPageState extends State<BillingPage> {
     );
   }
 
+  Widget _buildDiscountCard() {
+    return Card(
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Discounts (Optional)',
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    controller: _billDiscountController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Bill Discount %',
+                      hintText: '0',
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                    validator: (value) {
+                      final raw = value?.trim() ?? '';
+                      if (raw.isEmpty) return null;
+                      final n = int.tryParse(raw);
+                      if (n == null || n < 0 || n > 100) return '0–100%';
+                      return null;
+                    },
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextFormField(
+                    controller: _specialDiscountController,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Special Disc %',
+                      hintText: '0',
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                    validator: (value) {
+                      final raw = value?.trim() ?? '';
+                      if (raw.isEmpty) return null;
+                      final n = int.tryParse(raw);
+                      if (n == null || n < 0 || n > 100) return '0–100%';
+                      return null;
+                    },
+                  ),
+                ),
+              ],
+            ),
+            if (_specialDiscountPercent > 0) ...[
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _specialReasonController,
+                decoration: const InputDecoration(
+                  labelText: 'Special Discount Reason *',
+                  hintText: 'Required when Special Discount > 0',
+                  border: OutlineInputBorder(),
+                ),
+                validator: (value) {
+                  if (_specialDiscountPercent > 0 &&
+                      (value == null || value.trim().isEmpty)) {
+                    return 'Reason is required';
+                  }
+                  return null;
+                },
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildGenerateBillButton(
     BillingProvider billingProvider,
     double subtotal,
@@ -296,6 +398,11 @@ class _BillingPageState extends State<BillingPage> {
     double gstAmount,
     double total,
   ) async {
+    if (DayEndProvider.maybeOf(context)?.isDayClosed == true) {
+      AppSnackBar.showError(context, DayEndProvider.dayClosedRefusalMessage);
+      return;
+    }
+
     if (!_formKey.currentState!.validate()) return;
 
     await HapticHelper.triggerFeedback();
@@ -308,6 +415,9 @@ class _BillingPageState extends State<BillingPage> {
         gstAmount: gstAmount,
         total: total,
         orderId: widget.orderId, // Pass the orderId
+        discountPercBillHd: _billDiscountPercent,
+        splDisPer: _specialDiscountPercent,
+        splDisReason: _specialReasonController.text.trim(),
       );
 
       if (mounted) {
@@ -344,10 +454,9 @@ class _BillingPageState extends State<BillingPage> {
       }
     } catch (e) {
       if (mounted) {
-        AppSnackBar.showError(
-          context,
-          billingProvider.errorMessage ?? 'Error generating bill',
-        );
+        final msg = billingProvider.errorMessage ?? 'Error generating bill';
+        DayEndProvider.maybeOf(context)?.markDayClosedFromRefusal(msg);
+        AppSnackBar.showError(context, msg);
       }
     }
   }

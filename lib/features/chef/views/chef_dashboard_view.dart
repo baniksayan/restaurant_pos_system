@@ -21,9 +21,11 @@ class ChefDashboardView extends StatefulWidget {
   State<ChefDashboardView> createState() => _ChefDashboardViewState();
 }
 
-class _ChefDashboardViewState extends State<ChefDashboardView> {
+class _ChefDashboardViewState extends State<ChefDashboardView>
+    with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   late PageController _pageController;
+  ChefProvider? _chefProvider;
 
   final List<_KdsNavigationItem> _navItems = [
     _KdsNavigationItem(
@@ -51,11 +53,13 @@ class _ChefDashboardViewState extends State<ChefDashboardView> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final initialTab = HiveService.getKdsSelectedTabIndex() ?? 0;
     _pageController = PageController(initialPage: initialTab);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
         final chefProvider = context.read<ChefProvider>();
+        _chefProvider = chefProvider;
         chefProvider.loadFromHive(autoFetch: true);
         chefProvider.fetchOrders();
         final currentTab = chefProvider.currentTabIndex;
@@ -68,7 +72,27 @@ class _ChefDashboardViewState extends State<ChefDashboardView> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final provider = _chefProvider;
+    if (provider == null) return;
+    switch (state) {
+      case AppLifecycleState.resumed:
+        provider.fetchOrders(silent: true);
+        provider.startPolling();
+        break;
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        provider.stopPolling();
+        break;
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _chefProvider?.stopPolling();
     _pageController.dispose();
     super.dispose();
   }
@@ -202,6 +226,7 @@ class _ChefDashboardViewState extends State<ChefDashboardView> {
     }
 
     final orders = _getOrdersForTab(chefProvider, tabIndex);
+    final errorMsg = chefProvider.errorMessage?.trim() ?? '';
 
     return PremiumRefreshIndicator(
       onRefresh: () async {
@@ -213,10 +238,41 @@ class _ChefDashboardViewState extends State<ChefDashboardView> {
                 physics: const AlwaysScrollableScrollPhysics(),
                 children: [
                   SizedBox(height: MediaQuery.of(context).size.height * 0.15),
-                  ChefEmptyState(
-                    title: AppStrings.chef.noOrdersInView,
-                    description: _getEmptyStateDescription(tabIndex),
-                  ),
+                  if (errorMsg.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.error_outline_rounded,
+                            size: 44,
+                            color: AppColors.error,
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            errorMsg,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              fontSize: 14.5,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          ElevatedButton.icon(
+                            onPressed: () => chefProvider.fetchOrders(),
+                            icon: const Icon(Icons.refresh_rounded, size: 18),
+                            label: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    ChefEmptyState(
+                      title: AppStrings.chef.noOrdersInView,
+                      description: _getEmptyStateDescription(tabIndex),
+                    ),
                 ],
               )
               : LayoutBuilder(

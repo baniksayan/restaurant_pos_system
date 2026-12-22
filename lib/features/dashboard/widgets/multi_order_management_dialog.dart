@@ -10,6 +10,7 @@ import 'package:restaurant_pos_system/core/utils/guid_helper.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:restaurant_pos_system/data/models/restaurant_table.dart';
 import 'package:restaurant_pos_system/data/remote/api_service.dart';
+import 'package:restaurant_pos_system/features/day_end/providers/day_end_provider.dart';
 import 'package:restaurant_pos_system/features/payment/views/payment_view.dart';
 import 'add_party_dialog.dart';
 import '../providers/table_provider.dart';
@@ -1543,6 +1544,50 @@ class _MultiOrderManagementDialogState
                         border: const Color(0xFFFECACA),
                         text: const Color(0xFFDC2626),
                       ),
+                    if (!isBilled && !isPaidInFull) ...[
+                      const SizedBox(width: 4),
+                      PopupMenuButton<String>(
+                        tooltip: 'Order actions',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 28,
+                          minHeight: 28,
+                        ),
+                        icon: Icon(
+                          Icons.more_vert_rounded,
+                          size: 18,
+                          color: isDark ? Colors.white70 : const Color(0xFF64748B),
+                        ),
+                        onSelected: (action) {
+                          if (action == 'move') {
+                            _handleMoveOrderToTable(
+                              context,
+                              table,
+                              order,
+                              tableProvider,
+                            );
+                          } else if (action == 'edit') {
+                            _handleEditOrderHead(
+                              context,
+                              table,
+                              order,
+                              tableProvider,
+                            );
+                          }
+                        },
+                        itemBuilder:
+                            (_) => const [
+                              PopupMenuItem(
+                                value: 'edit',
+                                child: Text('Edit Guests / Waiter'),
+                              ),
+                              PopupMenuItem(
+                                value: 'move',
+                                child: Text('Move to Another Table'),
+                              ),
+                            ],
+                      ),
+                    ],
                   ],
                 ),
                 const SizedBox(height: 6),
@@ -2369,12 +2414,121 @@ class _MultiOrderManagementDialogState
     );
   }
 
+  Future<void> _handleEditOrderHead(
+    BuildContext context,
+    RestaurantTable table,
+    ActiveOrder order,
+    TableProvider tableProvider,
+  ) async {
+    final party = await AddPartyDialog.show(
+      context,
+      tableName: '${table.name} (${order.generatedOrderNo})',
+      capacity: table.capacity,
+      seatedGuests: table.seatedGuests ?? 0,
+    );
+    if (party == null || !context.mounted) return;
+
+    final ok = await tableProvider.updateOrderHeadInfo(
+      orderId: order.orderId,
+      orderChannelId: table.id,
+      customerName: party.customerName,
+      waiterId: party.waiterId,
+      custPhoneNo: party.customerPhone,
+      customerIdUI: party.customerId,
+      adults: party.adults,
+      children: party.children,
+    );
+    if (!context.mounted) return;
+    if (ok) {
+      AppSnackBar.showSuccess(context, 'Order details updated');
+      _loadDynamicOrdersData(silent: false);
+    } else {
+      AppSnackBar.showError(
+        context,
+        tableProvider.error ?? 'Could not update order details',
+      );
+    }
+  }
+
+  Future<void> _handleMoveOrderToTable(
+    BuildContext context,
+    RestaurantTable table,
+    ActiveOrder order,
+    TableProvider tableProvider,
+  ) async {
+    final outletId = HiveService.getOutletId();
+    if (outletId == null || outletId <= 0) return;
+    final channels = await ApiService.getOrderChannelsLight(outletId: outletId);
+    if (!context.mounted) return;
+
+    final options =
+        (channels ?? [])
+            .where((c) {
+              final cid = (c['orderChannelId'] ?? '').toString().trim();
+              return cid.isNotEmpty && !GuidHelper.areEqual(cid, table.id);
+            })
+            .toList();
+
+    if (options.isEmpty) {
+      AppSnackBar.showWarning(context, 'No other tables available.');
+      return;
+    }
+
+    final chosenChannelId = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        return SimpleDialog(
+          title: Text('Move ${order.generatedOrderNo} to Table'),
+          children:
+              options.map((c) {
+                final cid = (c['orderChannelId'] ?? '').toString().trim();
+                final cname = (c['channelName'] ?? 'Table').toString().trim();
+                return SimpleDialogOption(
+                  onPressed: () => Navigator.of(ctx).pop(cid),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Text(
+                      cname,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                );
+              }).toList(),
+        );
+      },
+    );
+
+    if (chosenChannelId == null || !context.mounted) return;
+    final ok = await tableProvider.moveOrderToChannel(
+      orderId: order.orderId,
+      targetChannelId: chosenChannelId,
+    );
+    if (!context.mounted) return;
+    if (ok) {
+      AppSnackBar.showSuccess(context, 'Order moved successfully');
+      if (mounted) Navigator.of(context).pop();
+    } else {
+      AppSnackBar.showError(
+        context,
+        tableProvider.error ?? 'Failed to move order',
+      );
+    }
+  }
+
   /// Handle Add New Order to table via Order/saveOrderHead
   Future<void> _handleAddNewOrder(
     BuildContext context,
     RestaurantTable table,
     TableProvider tableProvider,
   ) async {
+    if (DayEndProvider.maybeOf(context)?.isDayClosed == true) {
+      AppSnackBar.showError(context, DayEndProvider.dayClosedRefusalMessage);
+      return;
+    }
+
     final party = await AddPartyDialog.show(
       context,
       tableName: table.name,
@@ -2392,6 +2546,9 @@ class _MultiOrderManagementDialogState
         adults: party.adults,
         children: party.children,
         customerName: party.customerName,
+        waiterId: party.waiterId,
+        custPhoneNo: party.customerPhone,
+        customerIdUI: party.customerId,
       );
 
       if (context.mounted) {
@@ -2399,9 +2556,11 @@ class _MultiOrderManagementDialogState
           AppSnackBar.showSuccess(context, 'New order added to ${table.name}');
           _loadDynamicOrdersData(silent: false);
         } else {
+          final err = (tableProvider.error ?? '').trim();
+          DayEndProvider.maybeOf(context)?.markDayClosedFromRefusal(err);
           AppSnackBar.showError(
             context,
-            AppStrings.dashboard.failedToAddOrderToServer,
+            err.isNotEmpty ? err : AppStrings.dashboard.failedToAddOrderToServer,
           );
         }
       }

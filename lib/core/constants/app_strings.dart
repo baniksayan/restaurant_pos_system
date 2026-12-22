@@ -85,6 +85,25 @@ class _AuthStrings {
   final String password = 'Password';
   final String enterUsername = 'Enter your username';
   final String enterPassword = 'Enter your password';
+  final String continueLabel = 'Continue';
+  final String signIn = 'Sign In';
+  final String chooseRestaurant = 'Choose Restaurant';
+  final String chooseRestaurantSubtitle =
+      'Your email belongs to multiple restaurants. Select one to continue.';
+  final String chooseRole = 'Choose Role';
+  final String chooseRoleSubtitle =
+      'Select the role you want to use for this session.';
+  final String chooseOutlet = 'Choose Outlet';
+  final String chooseOutletSubtitle =
+      'Select the outlet for this shift.';
+  final String switchRestaurant = 'Switch Restaurant';
+  final String switchRestaurantSubtitle =
+      'Sign out and log in to another restaurant';
+  final String switchRole = 'Switch Role';
+  final String switchRoleSubtitle =
+      'Change active interface without signing out';
+  final String changeEmail = 'Use a different email';
+  final String changeRestaurant = 'Change restaurant';
   final String forgotPassword = 'Forgot Password?';
   final String forgotPasswordSubtitle =
       "Don't worry! Enter your email address and we'll send you a link to reset your password.";
@@ -106,9 +125,19 @@ class _AuthStrings {
   // Error messages
   final String noServerResponse =
       'No response from server. Please check your connection.';
+  final String noConnection = 'No connection';
   final String authCheckError = 'Error checking authentication state';
   final String invalidCredentials =
       'Invalid username or password. Please verify credentials.';
+  final String emailOrPasswordIncorrect = 'Email or password is incorrect.';
+  final String enterValidEmailAddress = 'Enter a valid email address.';
+  final String tooManyAttempts = 'Too many attempts. Try again in a few minutes.';
+  final String couldNotSignIn = "We couldn't sign you in right now. Please try again.";
+  final String pleaseSignInAgain = 'Please sign in again.';
+  final String restaurantInactive = 'Restaurant is inactive.';
+  final String noOutletAssigned = 'You have no outlet. Ask your admin.';
+  final String noPosAppAccess = "You don't have access to the POS app.";
+  final String somethingWentWrong = 'Something went wrong. Please try again.';
   final String loginFailedCredentials =
       'Login failed. Please check your credentials.';
   final String serverResponseError = 'Server response error. Please try again.';
@@ -122,9 +151,9 @@ class _AuthStrings {
   // Access Denied Dialog
   final String accessDenied = 'Access Denied';
   final String accessDeniedSubtitle =
-      'Your account does not have permission to access WhizEats Pro.';
+      'Your account does not have an eligible application role.';
   final String accessDeniedMessage =
-      'Only Operator and Chef accounts are allowed to sign in. Please contact your administrator to get the correct access.';
+      'Only Chef, POSOperator, Operator, and Waiter roles are allowed to access this application. Please contact your administrator.';
   final String okGotIt = 'OK, Got It';
 }
 

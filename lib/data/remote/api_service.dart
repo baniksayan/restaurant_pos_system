@@ -1,7 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:restaurant_pos_system/core/constants/app_strings.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
+import 'package:restaurant_pos_system/data/models/auth_api_res_model.dart';
 import 'package:restaurant_pos_system/data/models/order_channel.dart';
 import 'package:restaurant_pos_system/data/models/order_channel_types_model.dart';
 import 'package:restaurant_pos_system/data/models/payment_mode_api_res_model.dart';
@@ -13,6 +17,8 @@ import 'package:restaurant_pos_system/data/models/bill_details_response.dart'
     as bill_details;
 import 'package:restaurant_pos_system/data/models/bill_details_response.dart'
     show BillDetailsResponse;
+import 'package:restaurant_pos_system/data/models/day_summary_model.dart';
+import 'package:restaurant_pos_system/data/models/menu_api_res_model.dart';
 import 'package:restaurant_pos_system/data/models/order_channel_list_api_response_model.dart';
 import 'package:restaurant_pos_system/data/models/order_detail_api_response_model.dart';
 import 'package:restaurant_pos_system/data/models/pending_bill.dart';
@@ -20,16 +26,631 @@ import 'package:restaurant_pos_system/data/models/company_info_model.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/utils/connectivity_helper.dart';
 
+enum RefreshOutcome { refreshed, unauthorized, failed }
+
+class ApiCallResult<T> {
+  final bool isSuccess;
+  final T? data;
+  final String message;
+  final int? statusCode;
+  final bool isNetworkError;
+
+  const ApiCallResult({
+    required this.isSuccess,
+    this.data,
+    required this.message,
+    this.statusCode,
+    this.isNetworkError = false,
+  });
+}
+
 class ApiService {
   ApiService._();
 
+  static http.Client _httpClient = http.Client();
+  static Future<bool> Function()? _connectivityChecker;
+  static Future<RefreshOutcome>? _refreshInFlight;
+  static String? _lastRefreshedFromToken;
+
+  /// Registered at app startup by `AuthProvider` so any 401 refresh failure
+  /// or 403 inactive-restaurant response signs the user out cleanly.
+  static Future<void> Function(String reason)? onForcedLogout;
+
+  /// Registered at app startup by `DayEndProvider` so any closed-day refusal
+  /// updates the cached closed-day status immediately.
+  static void Function(String? message)? onDayClosedRefusal;
+
+  static void clearTokenRefreshCache() {
+    _lastRefreshedFromToken = null;
+  }
+
+  @visibleForTesting
+  static void setHttpClientForTesting(http.Client? client) {
+    _httpClient = client ?? http.Client();
+  }
+
+  @visibleForTesting
+  static void setConnectivityCheckerForTesting(
+    Future<bool> Function()? checker,
+  ) {
+    _connectivityChecker = checker;
+  }
+
+  @visibleForTesting
+  static void resetAuthStateForTesting() {
+    _refreshInFlight = null;
+    _lastRefreshedFromToken = null;
+    onForcedLogout = null;
+    onDayClosedRefusal = null;
+    _httpClient = http.Client();
+    _connectivityChecker = null;
+  }
+
   static Map<String, String> _bearerHeaders([String? token]) {
-    final effectiveToken = token ?? HiveService.getAuthToken();
+    final effectiveToken =
+        (token != null && token.isNotEmpty)
+            ? token
+            : HiveService.getAuthToken();
     return {
       'Accept': 'application/json',
       'Content-Type': 'application/json',
-      'Authorization': 'Bearer $effectiveToken',
+      if (effectiveToken.isNotEmpty) 'Authorization': 'Bearer $effectiveToken',
     };
+  }
+
+  static Map<String, String> _unauthenticatedHeaders() {
+    return const {
+      'Accept': 'application/json',
+      'Content-Type': 'application/json',
+    };
+  }
+
+  static String _extractErrorMessage(
+    String rawBody, {
+    required String fallback,
+  }) {
+    final trimmed = rawBody.trim();
+    if (trimmed.isEmpty) return fallback;
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map && decoded['message'] != null) {
+        final msg = decoded['message'].toString().trim();
+        if (msg.isNotEmpty) return msg;
+      } else if (decoded is String && decoded.trim().isNotEmpty) {
+        return decoded.trim();
+      }
+    } catch (_) {}
+    return trimmed;
+  }
+
+  static bool _isPublicAuthEndpoint(String endpoint) {
+    final lower = endpoint.toLowerCase();
+    return lower == ApiConstants.lookupRestaurants.toLowerCase() ||
+        lower == ApiConstants.login.toLowerCase();
+  }
+
+  static bool _isUnauthorizedResponse(http.Response response) {
+    if (response.statusCode == 401) return true;
+    if (response.statusCode == 200 && response.body.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map &&
+            decoded['isSuccess'] == false &&
+            (decoded['statusCode'] == 401 ||
+                decoded['statusCode']?.toString() == '401')) {
+          return true;
+        }
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  static Future<http.Response> _sendPost(
+    String endpoint,
+    Map<String, dynamic> body, {
+    required bool includeAuth,
+    String? overrideToken,
+    Duration timeout = const Duration(seconds: 30),
+  }) {
+    final uri = Uri.parse('${ApiConstants.baseUrl}$endpoint');
+    final headers =
+        includeAuth ? _bearerHeaders(overrideToken) : _unauthenticatedHeaders();
+    return _httpClient
+        .post(uri, headers: headers, body: json.encode(body))
+        .timeout(timeout);
+  }
+
+  /// Sends a POST request with Bearer auth, proactive expiry check,
+  /// single-flight 401 refresh + one retry, and 403 inactive-restaurant logout.
+  static Future<http.Response?> _sendAuthenticatedPost(
+    String endpoint,
+    Map<String, dynamic> body, {
+    String? overrideToken,
+    Duration timeout = const Duration(seconds: 30),
+  }) async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) return null;
+
+    final isPublic = _isPublicAuthEndpoint(endpoint);
+    final storedToken = HiveService.getAuthToken();
+    String? activeToken = overrideToken;
+
+    if (!isPublic &&
+        activeToken != null &&
+        activeToken.isNotEmpty &&
+        activeToken == _lastRefreshedFromToken &&
+        storedToken.isNotEmpty &&
+        storedToken != activeToken) {
+      activeToken = storedToken;
+    }
+
+    final usesStoredToken =
+        activeToken == null ||
+        activeToken.isEmpty ||
+        activeToken == storedToken;
+
+    if (!isPublic &&
+        usesStoredToken &&
+        HiveService.isAccessTokenExpiredOrExpiringSoon() &&
+        HiveService.getRefreshToken().isNotEmpty) {
+      final outcome = await refreshTokenOnce(failedWithToken: storedToken);
+      if (outcome == RefreshOutcome.unauthorized) {
+        await onForcedLogout?.call(AppStrings.auth.pleaseSignInAgain);
+        return null;
+      }
+      activeToken = HiveService.getAuthToken();
+    }
+
+    final sentToken =
+        (activeToken != null && activeToken.isNotEmpty)
+            ? activeToken
+            : HiveService.getAuthToken();
+
+    var response = await _sendPost(
+      endpoint,
+      body,
+      includeAuth: !isPublic,
+      overrideToken: sentToken,
+      timeout: timeout,
+    );
+
+    if (!isPublic && _isUnauthorizedResponse(response)) {
+      final outcome = await refreshTokenOnce(failedWithToken: sentToken);
+      if (outcome == RefreshOutcome.refreshed) {
+        final refreshedToken = HiveService.getAuthToken();
+        response = await _sendPost(
+          endpoint,
+          body,
+          includeAuth: true,
+          overrideToken: refreshedToken,
+          timeout: timeout,
+        );
+        if (_isUnauthorizedResponse(response)) {
+          await onForcedLogout?.call(AppStrings.auth.pleaseSignInAgain);
+        }
+      } else if (outcome == RefreshOutcome.unauthorized) {
+        await onForcedLogout?.call(AppStrings.auth.pleaseSignInAgain);
+      }
+    }
+
+    if (!isPublic && response.statusCode == 403) {
+      final msg = _extractErrorMessage(
+        response.body,
+        fallback: AppStrings.auth.restaurantInactive,
+      );
+      await onForcedLogout?.call(msg);
+    }
+
+    return response;
+  }
+
+  /// Single-flight token refresh: if several calls hit 401 simultaneously,
+  /// only one `Auth/RefreshToken` request runs and every caller awaits it.
+  static Future<RefreshOutcome> refreshTokenOnce({
+    String? failedWithToken,
+  }) async {
+    if (failedWithToken != null && failedWithToken.isNotEmpty) {
+      final latestToken = HiveService.getAuthToken();
+      if (latestToken.isNotEmpty && latestToken != failedWithToken) {
+        return RefreshOutcome.refreshed;
+      }
+    }
+
+    if (_refreshInFlight != null) {
+      return await _refreshInFlight!;
+    }
+
+    final future = _executeRefreshToken();
+    _refreshInFlight = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_refreshInFlight, future)) {
+        _refreshInFlight = null;
+      }
+    }
+  }
+
+  static Future<RefreshOutcome> _executeRefreshToken() async {
+    final storedRefresh = HiveService.getRefreshToken();
+    final expiredOrCurrentToken = HiveService.getAuthToken();
+    if (storedRefresh.isEmpty || expiredOrCurrentToken.isEmpty) {
+      return RefreshOutcome.unauthorized;
+    }
+
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) return RefreshOutcome.failed;
+
+    try {
+      final response = await _sendPost(
+        ApiConstants.refreshToken,
+        {'refreshToken': storedRefresh},
+        includeAuth: true,
+        overrideToken: expiredOrCurrentToken,
+        timeout: const Duration(seconds: 20),
+      );
+
+      if (response.statusCode == 400 ||
+          response.statusCode == 401 ||
+          response.statusCode == 403) {
+        return RefreshOutcome.unauthorized;
+      }
+
+      if (response.statusCode == 200 && response.body.trim().isNotEmpty) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          final parsed = RefreshTokenResponse.fromJson(decoded);
+          if (parsed.isSuccess == true &&
+              parsed.data != null &&
+              parsed.data!.posToken.isNotEmpty &&
+              parsed.data!.refreshToken.isNotEmpty) {
+            _lastRefreshedFromToken = expiredOrCurrentToken;
+            await HiveService.saveTokenPair(
+              posToken: parsed.data!.posToken,
+              refreshToken: parsed.data!.refreshToken,
+              tokenExpiresAt: parsed.data!.tokenExpiresAt,
+            );
+            return RefreshOutcome.refreshed;
+          }
+          if (parsed.statusCode == 401 || parsed.isSuccess == false) {
+            return RefreshOutcome.unauthorized;
+          }
+        }
+      }
+
+      if (kDebugMode) {
+        debugPrint(
+          '[Auth/RefreshToken] Unexpected status ${response.statusCode}: ${response.body}',
+        );
+      }
+      return RefreshOutcome.failed;
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[Auth/RefreshToken] Error: $e');
+      }
+      return RefreshOutcome.failed;
+    }
+  }
+
+  /// Step 1 of sign-in: `POST api/Auth/LookupRestaurants` (no token).
+  static Future<ApiCallResult<LookupRestaurantsResponse>> lookupRestaurants({
+    required String email,
+  }) async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) {
+      return ApiCallResult(
+        isSuccess: false,
+        message: AppStrings.auth.noConnection,
+        isNetworkError: true,
+      );
+    }
+
+    try {
+      final response = await _sendPost(
+        ApiConstants.lookupRestaurants,
+        {'email': email.trim()},
+        includeAuth: false,
+      );
+
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          final parsed = LookupRestaurantsResponse.fromJson(decoded);
+          if (parsed.isSuccess == true && parsed.data != null) {
+            return ApiCallResult(
+              isSuccess: true,
+              data: parsed,
+              message: parsed.message ?? '',
+              statusCode: 200,
+            );
+          }
+          return ApiCallResult(
+            isSuccess: false,
+            data: parsed,
+            message: parsed.message?.trim().isNotEmpty == true
+                ? parsed.message!.trim()
+                : AppStrings.auth.somethingWentWrong,
+            statusCode: 200,
+          );
+        }
+      }
+
+      if (response.statusCode == 400 || response.statusCode == 500) {
+        if (kDebugMode) {
+          debugPrint(
+            '[Auth/LookupRestaurants] HTTP ${response.statusCode}: ${response.body}',
+          );
+        }
+        return ApiCallResult(
+          isSuccess: false,
+          message: AppStrings.auth.somethingWentWrong,
+          statusCode: response.statusCode,
+        );
+      }
+
+      return ApiCallResult(
+        isSuccess: false,
+        message: _extractErrorMessage(
+          response.body,
+          fallback: AppStrings.auth.somethingWentWrong,
+        ),
+        statusCode: response.statusCode,
+      );
+    } on TimeoutException {
+      return ApiCallResult(
+        isSuccess: false,
+        message: AppStrings.auth.noConnection,
+        isNetworkError: true,
+      );
+    } on SocketException {
+      return ApiCallResult(
+        isSuccess: false,
+        message: AppStrings.auth.noConnection,
+        isNetworkError: true,
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[Auth/LookupRestaurants] Error: $e');
+      }
+      return ApiCallResult(
+        isSuccess: false,
+        message: AppStrings.auth.somethingWentWrong,
+      );
+    }
+  }
+
+  /// Step 2 of sign-in: `POST api/Auth/Login` (no token).
+  static Future<ApiCallResult<AuthApiResModel>> login({
+    required String email,
+    required String password,
+    String? siteId,
+  }) async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) {
+      return ApiCallResult(
+        isSuccess: false,
+        message: AppStrings.auth.noConnection,
+        isNetworkError: true,
+      );
+    }
+
+    try {
+      final response = await _sendPost(
+        ApiConstants.login,
+        {
+          'email': email.trim(),
+          'password': password,
+          'siteId': (siteId != null && siteId.trim().isNotEmpty)
+              ? siteId.trim()
+              : null,
+        },
+        includeAuth: false,
+      );
+
+      if (response.statusCode == 403) {
+        return ApiCallResult(
+          isSuccess: false,
+          message: _extractErrorMessage(
+            response.body,
+            fallback: AppStrings.auth.restaurantInactive,
+          ),
+          statusCode: 403,
+        );
+      }
+
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          final parsed = AuthApiResModel.fromJson(decoded);
+          if (parsed.isSuccess == true && parsed.data != null) {
+            return ApiCallResult(
+              isSuccess: true,
+              data: parsed,
+              message: parsed.message ?? '',
+              statusCode: 200,
+            );
+          }
+          return ApiCallResult(
+            isSuccess: false,
+            data: parsed,
+            message: parsed.message?.trim().isNotEmpty == true
+                ? parsed.message!.trim()
+                : AppStrings.auth.couldNotSignIn,
+            statusCode: 200,
+          );
+        }
+      }
+
+      if (response.statusCode == 400 || response.statusCode == 500) {
+        if (kDebugMode) {
+          debugPrint(
+            '[Auth/Login] HTTP ${response.statusCode}: ${response.body}',
+          );
+        }
+        return ApiCallResult(
+          isSuccess: false,
+          message: AppStrings.auth.somethingWentWrong,
+          statusCode: response.statusCode,
+        );
+      }
+
+      return ApiCallResult(
+        isSuccess: false,
+        message: _extractErrorMessage(
+          response.body,
+          fallback: AppStrings.auth.couldNotSignIn,
+        ),
+        statusCode: response.statusCode,
+      );
+    } on TimeoutException {
+      return ApiCallResult(
+        isSuccess: false,
+        message: AppStrings.auth.noConnection,
+        isNetworkError: true,
+      );
+    } on SocketException {
+      return ApiCallResult(
+        isSuccess: false,
+        message: AppStrings.auth.noConnection,
+        isNetworkError: true,
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[Auth/Login] Error: $e');
+      }
+      return ApiCallResult(
+        isSuccess: false,
+        message: AppStrings.auth.couldNotSignIn,
+      );
+    }
+  }
+
+  /// Lists the restaurants the signed-in person can use (`POST api/Auth/MyRestaurants`).
+  static Future<ApiCallResult<MyRestaurantsResponse>> myRestaurants() async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) {
+      return ApiCallResult(
+        isSuccess: false,
+        message: AppStrings.auth.noConnection,
+        isNetworkError: true,
+      );
+    }
+
+    try {
+      final response = await _sendAuthenticatedPost(
+        ApiConstants.myRestaurants,
+        const {},
+      );
+      if (response == null) {
+        return ApiCallResult(
+          isSuccess: false,
+          message: AppStrings.auth.noConnection,
+          isNetworkError: true,
+        );
+      }
+
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          final parsed = MyRestaurantsResponse.fromJson(decoded);
+          if (parsed.isSuccess == true) {
+            return ApiCallResult(
+              isSuccess: true,
+              data: parsed,
+              message: parsed.message ?? '',
+              statusCode: 200,
+            );
+          }
+          return ApiCallResult(
+            isSuccess: false,
+            data: parsed,
+            message: parsed.message?.trim().isNotEmpty == true
+                ? parsed.message!.trim()
+                : AppStrings.auth.somethingWentWrong,
+            statusCode: 200,
+          );
+        }
+      }
+
+      if (response.statusCode == 401) {
+        return ApiCallResult(
+          isSuccess: false,
+          message: AppStrings.auth.pleaseSignInAgain,
+          statusCode: 401,
+        );
+      }
+
+      if (response.statusCode == 403) {
+        return ApiCallResult(
+          isSuccess: false,
+          message: _extractErrorMessage(
+            response.body,
+            fallback: AppStrings.auth.restaurantInactive,
+          ),
+          statusCode: 403,
+        );
+      }
+
+      return ApiCallResult(
+        isSuccess: false,
+        message: AppStrings.auth.somethingWentWrong,
+        statusCode: response.statusCode,
+      );
+    } on TimeoutException {
+      return ApiCallResult(
+        isSuccess: false,
+        message: AppStrings.auth.noConnection,
+        isNetworkError: true,
+      );
+    } on SocketException {
+      return ApiCallResult(
+        isSuccess: false,
+        message: AppStrings.auth.noConnection,
+        isNetworkError: true,
+      );
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[Auth/MyRestaurants] Error: $e');
+      }
+      return ApiCallResult(
+        isSuccess: false,
+        message: AppStrings.auth.somethingWentWrong,
+      );
+    }
+  }
+
+  /// Signs out on the server (`POST api/Auth/Logout`). Accepts an expired token.
+  /// Callers must always wipe local tokens/storage afterwards, even on failure.
+  static Future<LogoutResponse?> logout({String? refreshToken}) async {
+    final tokenToSend = HiveService.getAuthToken();
+    final refreshToSend = refreshToken ?? HiveService.getRefreshToken();
+    if (tokenToSend.isEmpty && refreshToSend.isEmpty) return null;
+
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) return null;
+
+    try {
+      final response = await _sendPost(
+        ApiConstants.logout,
+        {'refreshToken': refreshToSend},
+        includeAuth: tokenToSend.isNotEmpty,
+        overrideToken: tokenToSend,
+        timeout: const Duration(seconds: 8),
+      );
+
+      if (response.statusCode == 200 && response.body.trim().isNotEmpty) {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          return LogoutResponse.fromJson(decoded);
+        }
+      }
+      return null;
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[Auth/Logout] Error (local session still cleared): $e');
+      }
+      return null;
+    }
   }
 
   static Map<String, String> _xAccessHeaders() {
@@ -78,91 +699,99 @@ class ApiService {
     }
   }
 
-  /// Generic POST/PUT/DELETE request method with raw body
+  /// Generic POST request method with raw body, Bearer auth, single-flight
+  /// 401 refresh + retry, and 403 inactive-restaurant logout handling.
   static Future<dynamic>? apiRequestHttpRawBody(
     String endpoint,
     Map<String, dynamic> body, {
     String method = 'POST',
+    String? overrideToken,
+    Duration timeout = const Duration(seconds: 30),
   }) async {
     final isConnected = await checkInternetAndGoForward();
     if (!isConnected) return null;
 
     try {
-      final headers = <String, String>{'Content-Type': 'application/json'};
-
-      // Only add Authorization header if we have a token and it's not the auth endpoint
-      final authToken = HiveService.getAuthToken();
-      if (authToken.isNotEmpty && endpoint != ApiConstants.auth) {
-        headers['Authorization'] = 'Bearer $authToken';
+      http.Response? response;
+      if (method.toUpperCase() == 'POST') {
+        response = await _sendAuthenticatedPost(
+          endpoint,
+          body,
+          overrideToken: overrideToken,
+          timeout: timeout,
+        );
+      } else {
+        final headers = _bearerHeaders(overrideToken);
+        final request = http.Request(
+          method,
+          Uri.parse(ApiConstants.baseUrl + endpoint),
+        );
+        request.body = json.encode(body);
+        request.headers.addAll(headers);
+        final streamedResponse = await _httpClient.send(request).timeout(timeout);
+        response = await http.Response.fromStream(streamedResponse);
       }
 
-      final request = http.Request(
-        method,
-        Uri.parse(ApiConstants.baseUrl + endpoint),
-      );
-      request.body = json.encode(body);
-      request.headers.addAll(headers);
+      if (response == null) return null;
 
-      final streamedResponse = await request.send();
-      final responseData = await streamedResponse.stream.toBytes();
-      final responseString = utf8.decode(responseData, allowMalformed: true);
+      final responseString = utf8.decode(
+        response.bodyBytes,
+        allowMalformed: true,
+      );
 
       dynamic jsonData;
       try {
-        // Defensive parsing: server may return empty body or non-JSON (e.g., 204/empty)
         if (responseString.trim().isEmpty) {
           if (kDebugMode) {
             debugPrint(
-              'Empty response body for endpoint: $endpoint (status: ${streamedResponse.statusCode})',
+              'Empty response body for endpoint: $endpoint (status: ${response.statusCode})',
             );
           }
 
-          if (streamedResponse.statusCode >= 200 &&
-              streamedResponse.statusCode < 300) {
-            // Success with empty body -> minimal success map
+          if (response.statusCode >= 200 && response.statusCode < 300) {
             jsonData = {
               'isSuccess': true,
               'message': '',
               'data': {},
-              'statusCode': streamedResponse.statusCode,
+              'statusCode': response.statusCode,
             };
           } else {
-            // Error with empty body -> return structured error map so callers can handle it
             jsonData = {
               'isSuccess': false,
-              'message': 'Empty response body',
+              'message':
+                  response.statusCode == 400 || response.statusCode == 500
+                      ? AppStrings.auth.somethingWentWrong
+                      : 'Empty response body',
               'data': {},
-              'statusCode': streamedResponse.statusCode,
+              'statusCode': response.statusCode,
             };
           }
         } else {
-          // Non-empty body. Try parsing JSON; if it fails, wrap raw text in an error map for non-2xx,
-          // or attempt to parse for 2xx.
           try {
             jsonData = jsonDecode(responseString);
           } catch (e) {
             if (kDebugMode) {
               debugPrint(
-                'Response not JSON for $endpoint (status ${streamedResponse.statusCode}): $responseString',
+                'Response not JSON for $endpoint (status ${response.statusCode}): $responseString',
               );
             }
 
-            if (streamedResponse.statusCode >= 200 &&
-                streamedResponse.statusCode < 300) {
-              // 2xx but not JSON -> treat as success with raw message
+            if (response.statusCode >= 200 && response.statusCode < 300) {
               jsonData = {
                 'isSuccess': true,
                 'message': responseString,
                 'data': {},
-                'statusCode': streamedResponse.statusCode,
+                'statusCode': response.statusCode,
               };
             } else {
-              // Non-2xx and non-JSON -> error map with raw body as message
               jsonData = {
                 'isSuccess': false,
-                'message': responseString,
+                'message':
+                    response.statusCode == 400 || response.statusCode == 500
+                        ? AppStrings.auth.somethingWentWrong
+                        : responseString,
                 'data': {},
-                'statusCode': streamedResponse.statusCode,
+                'statusCode': response.statusCode,
               };
             }
           }
@@ -175,19 +804,31 @@ class ApiService {
         return null;
       }
 
-      // Handle bad gateway
-      if (streamedResponse.statusCode == 502 && kDebugMode) {
-        debugPrint('Bad Gateway Error for endpoint: $endpoint');
-      }
-
-      // Handle unauthorized access
-      if (jsonData['message'] == 'Unauthorized' || jsonData['error'] == 2) {
+      if (response.statusCode == 400 || response.statusCode == 500) {
         if (kDebugMode) {
           debugPrint(
-            'Unauthorized access - Status code: ${streamedResponse.statusCode}',
+            'HTTP ${response.statusCode} for $endpoint: $responseString',
           );
         }
-        // Handle unauthorized navigation if needed
+        if (jsonData is Map<String, dynamic>) {
+          jsonData['isSuccess'] = false;
+          jsonData['statusCode'] = response.statusCode;
+          final existingMsg = (jsonData['message'] ?? '').toString().trim();
+          if (existingMsg.isEmpty) {
+            jsonData['message'] = AppStrings.auth.somethingWentWrong;
+          }
+        }
+      }
+
+      if (jsonData is Map<String, dynamic> && jsonData['isSuccess'] != true) {
+        final msg = (jsonData['message'] ?? '').toString().trim();
+        if (msg.toLowerCase().contains('day is closed')) {
+          onDayClosedRefusal?.call(msg);
+        }
+      }
+
+      if (response.statusCode == 502 && kDebugMode) {
+        debugPrint('Bad Gateway Error for endpoint: $endpoint');
       }
 
       if (kDebugMode) {
@@ -204,21 +845,22 @@ class ApiService {
     }
   }
 
-  /// Get Order Channel Types
+  /// Get Order Channel Types (`Setting/GetOrderChannelTypes`).
+  ///
+  /// The backend takes `{}` and returns the tenant's configured channel types.
   static Future<OrderChannelTypesModel?> getOrderChannelTypes({
-    required int companyId,
+    int? companyId,
   }) async {
     final isConnected = await checkInternetAndGoForward();
     if (!isConnected) return null;
 
     try {
-      final Map<String, dynamic> requestBody = {"companyId": companyId};
+      final Map<String, dynamic> requestBody = <String, dynamic>{};
 
       if (kDebugMode) {
         debugPrint(
           'Calling getOrderChannelTypes API: ${ApiConstants.getOrderChannelTypes}',
         );
-        debugPrint('Request Body: $requestBody');
       }
 
       final response = await apiRequestHttpRawBody(
@@ -244,10 +886,26 @@ class ApiService {
     }
   }
 
-  /// Save Order Head - Create new order (correct API for occupying table)
+  static String _resolveOrderIdentifier({
+    String? orderIdentifier,
+    String? tokenNo,
+    String? customerName,
+  }) {
+    final label = orderIdentifier?.trim() ?? '';
+    if (label.isNotEmpty) return label;
+    final tok = tokenNo?.trim() ?? '';
+    if (tok.isNotEmpty) return tok;
+    final name = customerName?.trim() ?? '';
+    if (name.isNotEmpty && name.toLowerCase() != 'walk-in customer') {
+      return name;
+    }
+    return '';
+  }
+
+  /// Save Order Head - Create new order or update existing order head (`orderIdUI`)
   static Future<CreateOrderHeadApiResModel?> saveOrderHead({
     String? token,
-    required String orderChannelId, // Table ID
+    required String orderChannelId, // Table / channel ID
     required String waiterId,
     required String customerName,
     required int outletId,
@@ -256,6 +914,12 @@ class ApiService {
     int totalAdult = 1,
     int totalChild = 0,
     String custEmailId = "",
+    String? customerIdUI,
+    String? orderIdUI,
+    String ordPrefix = "OD",
+    String tokenNo = "",
+    String orderIdentifier = "",
+    String? custDob,
   }) async {
     final isConnected = await checkInternetAndGoForward();
     if (!isConnected) return null;
@@ -266,6 +930,15 @@ class ApiService {
               ? token
               : HiveService.getAuthToken();
 
+      final resolvedCustomerId =
+          (customerIdUI != null && customerIdUI.trim().isNotEmpty)
+              ? customerIdUI.trim()
+              : "00000000-0000-0000-0000-000000000000";
+      final resolvedOrderId =
+          (orderIdUI != null && orderIdUI.trim().isNotEmpty)
+              ? orderIdUI.trim()
+              : "00000000-0000-0000-0000-000000000000";
+
       final requestModel = CreateOrderHeadRequestModel(
         orderChannelId: orderChannelId,
         waiterId: waiterId,
@@ -273,32 +946,36 @@ class ApiService {
         outletId: outletId,
         userId: userId,
         custPhoneNo: custPhoneNo,
+        ordPrefix: ordPrefix,
+        tokenNo: tokenNo.trim(),
+        orderIdentifier: _resolveOrderIdentifier(
+          orderIdentifier: orderIdentifier,
+          tokenNo: tokenNo,
+          customerName: customerName,
+        ),
         totalAdult: totalAdult,
         totalChild: totalChild,
         custEmailId: custEmailId,
+        custDob: custDob,
+        customerIdUI: resolvedCustomerId,
+        orderIdUI: resolvedOrderId,
       );
-      debugPrint('[API Call] Request Body: ${requestModel.toJson()}');
       if (kDebugMode) {
         debugPrint('[API Call] saveOrderHead - Table: $orderChannelId');
         debugPrint('[API Call] Request Body: ${requestModel.toJson()}');
       }
 
-      final response = await http.post(
-        Uri.parse('${ApiConstants.baseUrl}${ApiConstants.createOrderHead}'),
-        headers: _bearerHeaders(authToken),
-        body: json.encode(requestModel.toJson()),
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.createOrderHead,
+        requestModel.toJson(),
+        method: 'POST',
+        overrideToken: authToken,
       );
 
-      if (kDebugMode) {
-        debugPrint(
-          '[API Call] saveOrderHead Response Status: ${response.statusCode}',
+      if (response is Map) {
+        return CreateOrderHeadApiResModel.fromJson(
+          Map<String, dynamic>.from(response),
         );
-        debugPrint('[API Call] saveOrderHead Response: ${response.body}');
-      }
-
-      if (response.statusCode == 200) {
-        final responseData = json.decode(response.body);
-        return CreateOrderHeadApiResModel.fromJson(responseData);
       }
 
       return null;
@@ -333,26 +1010,19 @@ class ApiService {
         debugPrint('[Table Manager] Request Body: $requestBody');
       }
 
-      final response = await http.post(
-        Uri.parse('${ApiConstants.baseUrl}Setting/OrderChannelListByType'),
-        headers: _bearerHeaders(),
-        body: json.encode(requestBody),
+      final response = await apiRequestHttpRawBody(
+        'Setting/OrderChannelListByType',
+        requestBody,
+        method: 'POST',
+        overrideToken: token,
       );
 
-      if (kDebugMode) {
-        debugPrint('[Table Manager] Response Status: ${response.statusCode}');
-        debugPrint('[Table Manager] Response Body: ${response.body}');
+      if (response is Map) {
+        return OrderChannelListApiResponseModel.fromJson(
+          Map<String, dynamic>.from(response),
+        );
       }
-
-      if (response.statusCode == 200) {
-        final responseData = json.decode(response.body);
-        return OrderChannelListApiResponseModel.fromJson(responseData);
-      } else {
-        if (kDebugMode) {
-          debugPrint('[Table Manager] API Failed: ${response.statusCode}');
-        }
-        return null;
-      }
+      return null;
     } catch (e) {
       if (kDebugMode) {
         debugPrint('[Table Manager] API Error: $e');
@@ -383,19 +1053,15 @@ class ApiService {
         debugPrint('[API] getRunningTable request: $requestBody');
       }
 
-      final response = await http.post(
-        Uri.parse('${ApiConstants.baseUrl}Order/getRunningTable'),
-        headers: _bearerHeaders(token),
-        body: json.encode(requestBody),
+      final response = await apiRequestHttpRawBody(
+        'Order/getRunningTable',
+        requestBody,
+        method: 'POST',
+        overrideToken: token,
       );
 
-      if (kDebugMode) {
-        debugPrint('[API] getRunningTable status: ${response.statusCode}');
-        debugPrint('[API] getRunningTable body: ${response.body}');
-      }
-
-      if (response.statusCode == 200) {
-        return json.decode(response.body) as Map<String, dynamic>;
+      if (response is Map) {
+        return Map<String, dynamic>.from(response);
       }
       return null;
     } catch (e) {
@@ -420,23 +1086,17 @@ class ApiService {
 
       final Map<String, dynamic> requestBody = {"orderId": orderId};
 
-      final response = await http.post(
-        Uri.parse('${ApiConstants.baseUrl}Order/getOrderDetailById'),
-        headers: _bearerHeaders(authToken),
-        body: json.encode(requestBody),
+      final response = await apiRequestHttpRawBody(
+        'Order/getOrderDetailById',
+        requestBody,
+        method: 'POST',
+        overrideToken: authToken,
       );
 
-      if (kDebugMode) {
-        debugPrint('[API Call] getOrderDetailById - Order: $orderId');
-        debugPrint('[Cart Loaded] Response Status: ${response.statusCode}');
-      }
-
-      if (response.statusCode == 200) {
-        final responseData = json.decode(response.body);
-        if (kDebugMode) {
-          debugPrint('[Cart Loaded] Order $orderId data retrieved');
-        }
-        return OrderDetailApiResponseModel.fromJson(responseData);
+      if (response is Map) {
+        return OrderDetailApiResponseModel.fromJson(
+          Map<String, dynamic>.from(response),
+        );
       }
 
       return null;
@@ -499,48 +1159,30 @@ class ApiService {
             };
 
       Future<Map<String, dynamic>> postPayload(Map<String, dynamic> body) async {
-        final response = await http
-            .post(
-              Uri.parse('${ApiConstants.baseUrl}Order/UpdateOrderHeadStatus'),
-              headers: _bearerHeaders(authToken),
-              body: json.encode(body),
-            )
-            .timeout(const Duration(seconds: 20));
+        final response = await apiRequestHttpRawBody(
+          'Order/UpdateOrderHeadStatus',
+          body,
+          method: 'POST',
+          overrideToken: authToken,
+          timeout: const Duration(seconds: 20),
+        );
 
-        if (kDebugMode) {
-          debugPrint(
-            '[API Call] UpdateOrderHeadStatus - Order: $orderHeadId -> statusId: $statusId, HTTP: ${response.statusCode}',
-          );
-          debugPrint('[API Call] UpdateOrderHeadStatus Request: ${json.encode(body)}');
-          debugPrint('[API Call] UpdateOrderHeadStatus Response: ${response.body}');
+        if (response == null) {
+          return {
+            'isSuccess': false,
+            'statusCode': 0,
+            'message': AppStrings.auth.noConnection,
+          };
         }
 
-        if (response.statusCode >= 200 && response.statusCode < 300) {
-          final trimmed = response.body.trim();
-          if (trimmed.isEmpty) {
-            return {'isSuccess': true, 'statusCode': response.statusCode};
-          }
-          final decoded = json.decode(trimmed);
-          if (decoded is Map<String, dynamic>) {
-            return {
-              ...decoded,
-              if (!decoded.containsKey('statusCode'))
-                'statusCode': response.statusCode,
-            };
-          }
-          return {
-            'isSuccess': true,
-            'statusCode': response.statusCode,
-            'data': decoded,
-          };
+        if (response is Map) {
+          return Map<String, dynamic>.from(response);
         }
 
         return {
           'isSuccess': false,
-          'statusCode': response.statusCode,
-          'message': response.body.isNotEmpty
-              ? response.body
-              : 'HTTP ${response.statusCode} from server',
+          'statusCode': 500,
+          'message': AppStrings.auth.somethingWentWrong,
         };
       }
 
@@ -568,18 +1210,14 @@ class ApiService {
     }
   }
 
-  /// Update an order channel's (physical table's) configuration status (`Setting/UpdateOrderChannelStatus`).
+  /// Store a POS-only table status number (`Setting/UpdateTableChannelStatus`).
   ///
-  /// Only use for physical table configuration state (e.g. removing/disabling a
-  /// damaged or out-of-use table from restaurant configuration). Do NOT call
-  /// this with `channelStatusId: 0` when cancelling or settling orders, as it can
-  /// deactivate the physical table instead of making it Available.
-  static Future<Map<String, dynamic>?> updateOrderChannelStatus({
+  /// Does not toggle `isActive` (unlike the deprecated admin-only
+  /// `Setting/UpdateOrderChannelStatus`, which must never be called from POS).
+  static Future<Map<String, dynamic>?> updateTableChannelStatus({
     String? token,
     required String orderChannelId,
     int channelStatusId = 0,
-    String status = 'Available',
-    String channelType = 'Table',
   }) async {
     final isConnected = await checkInternetAndGoForward();
     if (!isConnected) return null;
@@ -590,42 +1228,25 @@ class ApiService {
               ? token
               : HiveService.getAuthToken();
 
-      final companyId = HiveService.getCompanyId();
-      final outletId =
-          HiveService.getSelectedLocationId() ?? HiveService.getOutletId();
-
       final Map<String, dynamic> requestBody = {
-        "orderChannelId": orderChannelId,
-        "channelstatusId": channelStatusId,
-        "status": status,
-        "channelType": channelType,
-        if (companyId != null && companyId > 0) "companyId": companyId,
-        if (outletId != null && outletId > 0) "outletId": outletId,
+        'orderChannelId': orderChannelId,
+        'channelstatusId': channelStatusId,
       };
 
-      final response = await http.post(
-        Uri.parse('${ApiConstants.baseUrl}Setting/UpdateOrderChannelStatus'),
-        headers: _bearerHeaders(authToken),
-        body: json.encode(requestBody),
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.updateTableChannelStatus,
+        requestBody,
+        method: 'POST',
+        overrideToken: authToken,
       );
 
-      if (kDebugMode) {
-        debugPrint(
-          '[API Call] UpdateOrderChannelStatus - Table: $orderChannelId -> $status ($channelStatusId), Code: ${response.statusCode}',
-        );
-      }
-
-      if (response.statusCode == 200) {
-        final decoded = json.decode(response.body);
-        if (decoded is Map<String, dynamic>) {
-          return decoded;
-        }
-        return {'isSuccess': true, 'data': decoded};
+      if (response is Map) {
+        return Map<String, dynamic>.from(response);
       }
       return null;
     } catch (e) {
       if (kDebugMode) {
-        debugPrint('[API Error] UpdateOrderChannelStatus: $e');
+        debugPrint('[API Error] UpdateTableChannelStatus: $e');
       }
       return null;
     }
@@ -647,11 +1268,13 @@ class ApiService {
         "outletId": outletId,
       };
 
-      final response = await http.post(
-        Uri.parse(url),
-        headers: _bearerHeaders(token),
-        body: jsonEncode(requestBody),
+      final response = await _sendAuthenticatedPost(
+        ApiConstants.getTablesByOutlet,
+        requestBody,
+        overrideToken: token,
       );
+
+      if (response == null) return null;
 
       if (kDebugMode) {
         debugPrint('getTablesByOutlet request URL: $url');
@@ -697,11 +1320,12 @@ class ApiService {
         "outletId": outletId,
       };
 
-      final response = await http.post(
-        Uri.parse('${ApiConstants.baseUrl}${ApiConstants.getTablesByOutlet}'),
-        headers: _bearerHeaders(),
-        body: json.encode(requestBody),
+      final response = await _sendAuthenticatedPost(
+        ApiConstants.getTablesByOutlet,
+        requestBody,
       );
+
+      if (response == null) return null;
 
       if (kDebugMode) {
         debugPrint(
@@ -742,11 +1366,12 @@ class ApiService {
         "outletId": outletId,
       };
 
-      final response = await http.post(
-        Uri.parse('${ApiConstants.baseUrl}${ApiConstants.getTablesByOutlet}'),
-        headers: _bearerHeaders(),
-        body: json.encode(requestBody),
+      final response = await _sendAuthenticatedPost(
+        ApiConstants.getTablesByOutlet,
+        requestBody,
       );
+
+      if (response == null) return null;
 
       if (kDebugMode) {
         debugPrint(
@@ -799,15 +1424,13 @@ class ApiService {
           "outletId": outletId,
         };
 
-        final response = await http
-            .post(
-              Uri.parse(
-                '${ApiConstants.baseUrl}${ApiConstants.getTablesByOutlet}',
-              ),
-              headers: _bearerHeaders(),
-              body: json.encode(requestBody),
-            )
-            .timeout(const Duration(seconds: 30)); // Add timeout
+        final response = await _sendAuthenticatedPost(
+          ApiConstants.getTablesByOutlet,
+          requestBody,
+          timeout: const Duration(seconds: 30),
+        );
+
+        if (response == null) return null;
 
         if (kDebugMode) {
           debugPrint(
@@ -830,6 +1453,8 @@ class ApiService {
             }
             throw Exception('Invalid JSON response');
           }
+        } else if (response.statusCode == 401 || response.statusCode == 403) {
+          return null;
         } else if (response.statusCode == 500 && attempts < maxRetries - 1) {
           // Server error - retry with exponential backoff
           if (kDebugMode) {
@@ -911,64 +1536,127 @@ class ApiService {
     return null;
   }
 
-  /// Get all product categories for an outlet
-  static Future<Map<String, dynamic>?> getAllProductCategories({
+  /// Get menu sections (`Order/getMenuSectionWithPagination`).
+  static Future<List<MenuSection>> getMenuSections({
+    int recordPerPage = 50,
+    int pagenumber = 1,
+    String menuSectionName = '',
+  }) async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) return [];
+
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.getMenuSections,
+        {
+          'recordPerPage': recordPerPage,
+          'pagenumber': pagenumber,
+          'menuSectionName': menuSectionName,
+        },
+        method: 'POST',
+      );
+      if (response == null) return [];
+      final rawList = response['data'];
+      if (rawList is! List) return [];
+      return rawList
+          .whereType<Map>()
+          .map((e) => MenuSection.fromJson(Map<String, dynamic>.from(e)))
+          .where((s) => s.isActive && s.menuSectionName.isNotEmpty)
+          .toList();
+    } catch (e, stackTrace) {
+      if (kDebugMode) {
+        debugPrint('Error in getMenuSections: $e');
+        debugPrint('StackTrace: $stackTrace');
+      }
+      return [];
+    }
+  }
+
+  /// Get outlet POS menu (`Product/GetPosMenu`) with outlet prices, servings,
+  /// availability (`isAvailable`), veg filter, section filter, search, and paging.
+  static Future<Map<String, dynamic>?> getPosMenu({
     required int outletId,
+    List<int>? menuSectionIds,
+    String searchName = '',
+    bool loadOnlyVeg = false,
+    int pageSize = 100,
+    int pagenumber = 1,
   }) async {
     final isConnected = await checkInternetAndGoForward();
     if (!isConnected) return null;
 
     try {
-      const endpoint = 'product/GetAllProductCategory';
-      final body = {"outletId": outletId};
-
-      if (kDebugMode) {
-        debugPrint('Calling categories API: $endpoint');
-        debugPrint('Request Body: $body');
-      }
-
-      final response = await apiRequestHttpRawBody(
-        endpoint,
+      final body = <String, dynamic>{
+        'outletId': outletId,
+        'menuSectionIds': menuSectionIds ?? <int>[],
+        'searchName': searchName,
+        'loadOnlyVeg': loadOnlyVeg,
+        'pageSize': pageSize.clamp(1, 200),
+        'pagenumber': pagenumber < 1 ? 1 : pagenumber,
+      };
+      return await apiRequestHttpRawBody(
+        ApiConstants.getPosMenu,
         body,
         method: 'POST',
       );
-
-      if (response != null && kDebugMode) {
-        debugPrint('Categories API Response: $response');
-      }
-
-      return response;
     } catch (e, stackTrace) {
       if (kDebugMode) {
-        debugPrint('Error in getAllProductCategories: $e');
+        debugPrint('Error in getPosMenu: $e');
         debugPrint('StackTrace: $stackTrace');
       }
       return null;
     }
   }
 
-  /// Get all taxes for a company
+  /// Get servings and add-on groups/options for a single item (`Product/GetPosItemOptions`).
+  static Future<PosItemOptionsResponse?> getPosItemOptions({
+    required String itemId,
+    required int outletId,
+  }) async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) return null;
+
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.getPosItemOptions,
+        {
+          'itemId': itemId,
+          'outletId': outletId,
+        },
+        method: 'POST',
+      );
+      if (response != null) {
+        return PosItemOptionsResponse.fromJson(response);
+      }
+      return null;
+    } catch (e, stackTrace) {
+      if (kDebugMode) {
+        debugPrint('Error in getPosItemOptions: $e');
+        debugPrint('StackTrace: $stackTrace');
+      }
+      return null;
+    }
+  }
+
+  /// Get tax components for the restaurant's default tax group (`Order/getTaxDt`).
+  ///
+  /// The backend takes `{}` and returns the tenant's default tax components.
   static Future<Map<String, dynamic>?> getAllTaxes({
-    required int companyId,
+    int? companyId,
     int? outletId,
   }) async {
     final isConnected = await checkInternetAndGoForward();
     if (!isConnected) return null;
 
     try {
-      const endpoint = 'Order/getTaxDt';
-      final body = {
-        "companyId": companyId,
-        if (outletId != null && outletId > 0) "outletId": outletId,
-      };
+      final body = <String, dynamic>{};
 
       if (kDebugMode) {
-        debugPrint('Calling getAllTaxes API: $endpoint');
-        debugPrint('Request Body: $body');
+        debugPrint('Calling getAllTaxes API: ${ApiConstants.getTaxDt}');
       }
 
       final response = await apiRequestHttpRawBody(
-        endpoint,
+        ApiConstants.getTaxDt,
         body,
         method: 'POST',
       );
@@ -1073,18 +1761,41 @@ class ApiService {
     int? totalAdult,
     int? totalChild,
     String? custEmailId,
+    String? customerIdUI,
+    String ordPrefix = "OD",
+    String? tokenNo,
+    String? orderIdentifier,
+    String? custDob,
   }) async {
     final isConnected = await checkInternetAndGoForward();
     if (!isConnected) return null;
 
     try {
+      final resolvedCustomerId =
+          (customerIdUI != null && customerIdUI.trim().isNotEmpty)
+              ? customerIdUI.trim()
+              : "00000000-0000-0000-0000-000000000000";
+
       final requestModel = CreateOrderHeadRequestModel(
         orderChannelId: orderChannelId,
-        waiterId: HiveService.getWaiterId() ?? "",
+        waiterId:
+            waiterId.trim().isNotEmpty
+                ? waiterId.trim()
+                : (HiveService.getWaiterId() ?? ""),
         customerName: customerName,
         outletId: outletId,
-        userId: HiveService.getUserId() ?? "",
+        userId:
+            userId.trim().isNotEmpty
+                ? userId.trim()
+                : (HiveService.getUserId() ?? ""),
         custPhoneNo: custPhoneNo ?? "",
+        ordPrefix: ordPrefix,
+        tokenNo: tokenNo?.trim() ?? "",
+        orderIdentifier: _resolveOrderIdentifier(
+          orderIdentifier: orderIdentifier,
+          tokenNo: tokenNo,
+          customerName: customerName,
+        ),
         // At least one guest: an order exists because somebody placed it.
         // This defaulted to 0 while the sibling saveOrderHead defaulted to 1,
         // so the recorded party size depended on which method happened to be
@@ -1092,6 +1803,8 @@ class ApiService {
         totalAdult: (totalAdult == null || totalAdult <= 0) ? 1 : totalAdult,
         totalChild: totalChild ?? 0,
         custEmailId: custEmailId ?? "",
+        custDob: custDob,
+        customerIdUI: resolvedCustomerId,
       );
 
       if (kDebugMode) {
@@ -1124,100 +1837,377 @@ class ApiService {
     }
   }
 
-  /// Create KOT with order details - Enhanced with proper endpoint support
+  /// Save dish lines to an order (`Order/CreateKotWithOrderLines`) and send
+  /// every unsent line to the kitchen as one KOT ticket.
+  ///
+  /// Pass `lines: []` on timeout retry — the server only fires KOT for unsent
+  /// lines and never duplicates previously saved lines.
   static Future<CreateKotWithOrderDetailsApiResModel?>
-  createKotWithOrderDetails({
-    required String userId,
-    required int outletId,
+  createKotWithOrderLines({
     required String orderId,
-    String kotNote = "",
-    required List<Map<String, dynamic>> orderDetails,
+    required List<Map<String, dynamic>> lines,
+    String kotNote = '',
   }) async {
     final isConnected = await checkInternetAndGoForward();
     if (!isConnected) return null;
 
-    final body = {
-      "userId": userId,
-      "outletId": outletId,
-      "orderId": orderId,
-      "kotNote": kotNote,
-      "orderDetails": orderDetails,
+    final body = <String, dynamic>{
+      'orderId': orderId,
+      'lines': lines,
+      'kotNote': kotNote,
     };
 
-    if (kDebugMode) {
-      debugPrint('=== KOT Creation Debug ===');
-      debugPrint(
-        'Endpoint: ${ApiConstants.baseUrl}${ApiConstants.createKotWithOrderDetails}',
-      );
-      debugPrint('userId: $userId');
-      debugPrint('outletId: $outletId');
-      debugPrint('orderId: $orderId');
-      debugPrint('kotNote: "$kotNote"');
-      debugPrint('orderDetails count: ${orderDetails.length}');
-      debugPrint('orderDetails: $orderDetails');
-      debugPrint('Full body: $body');
-      debugPrint('Auth token: [PRESENT]');
-      debugPrint('========================');
-    }
-
     try {
-      // Use the standardized API request method for consistency
       final response = await apiRequestHttpRawBody(
-        ApiConstants.createKotWithOrderDetails,
+        ApiConstants.createKotWithOrderLines,
         body,
         method: 'POST',
       );
-
       if (response != null) {
-        if (kDebugMode) {
-          debugPrint('createKotWithOrderDetails API Response: $response');
-        }
         return CreateKotWithOrderDetailsApiResModel.fromJson(response);
       }
-
       return null;
     } catch (e, stackTrace) {
       if (kDebugMode) {
-        debugPrint('Error in createKotWithOrderDetails: $e');
+        debugPrint('Error in createKotWithOrderLines: $e');
         debugPrint('StackTrace: $stackTrace');
       }
       return null;
     }
   }
 
-  /// Create a KOT for order lines already saved on the server, sending no
-  /// items (Order/CreateKotWithoutBatch).
-  ///
-  /// Use this to retry after [createKotWithOrderDetails] failed having already
-  /// persisted its items — resending that call would duplicate them.
-  static Future<CreateKotWithOrderDetailsApiResModel?> createKotWithoutBatch({
-    required int outletId,
+  /// Add dishes to an order without creating a KOT (`Order/SaveOrderLines`).
+  static Future<CreateKotWithOrderDetailsApiResModel?> saveOrderLines({
     required String orderId,
-    String kotNote = "",
+    required List<Map<String, dynamic>> lines,
+  }) async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) return null;
+
+    final body = <String, dynamic>{
+      'orderId': orderId,
+      'lines': lines,
+    };
+
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.saveOrderLines,
+        body,
+        method: 'POST',
+      );
+      if (response != null) {
+        return CreateKotWithOrderDetailsApiResModel.fromJson(response);
+      }
+      return null;
+    } catch (e, stackTrace) {
+      if (kDebugMode) {
+        debugPrint('Error in saveOrderLines: $e');
+        debugPrint('StackTrace: $stackTrace');
+      }
+      return null;
+    }
+  }
+
+  /// Change quantity of a dish line (`Order/UpdateOrderQty`, `lineType == "Item"` only).
+  static Future<Map<String, dynamic>?> updateOrderQty({
+    required String orderDetailId,
+    required int qty,
   }) async {
     final isConnected = await checkInternetAndGoForward();
     if (!isConnected) return null;
 
     try {
       final response = await apiRequestHttpRawBody(
-        ApiConstants.createKotWithoutBatch,
-        {"outletId": outletId, "orderId": orderId, "kotNote": kotNote},
+        ApiConstants.updateOrderQty,
+        {
+          'orderDetailId': orderDetailId,
+          'qty': qty.clamp(1, 999),
+        },
         method: 'POST',
       );
-
-      if (response != null) {
-        if (kDebugMode) {
-          debugPrint('createKotWithoutBatch API Response: $response');
-        }
-        return CreateKotWithOrderDetailsApiResModel.fromJson(response);
-      }
-
+      if (response == null) return null;
+      final isEnvelopeOk = response['isSuccess'] == true;
+      final dataMap = response['data'] is Map ? response['data'] as Map : null;
+      final dataSuccess = dataMap != null && dataMap.containsKey('success')
+          ? dataMap['success'] == true
+          : isEnvelopeOk;
+      final ok = isEnvelopeOk && dataSuccess;
+      final msg =
+          (dataMap?['response']?.toString().isNotEmpty == true &&
+                  dataMap?['response']?.toString().toLowerCase() != 'ok')
+              ? dataMap!['response'].toString()
+              : (response['message']?.toString() ?? 'Failed to update quantity');
+      return {
+        'isSuccess': ok,
+        'message': ok ? 'Saved' : msg,
+        'data': response['data'],
+      };
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in updateOrderQty: $e');
       return null;
-    } catch (e, stackTrace) {
-      if (kDebugMode) {
-        debugPrint('Error in createKotWithoutBatch: $e');
-        debugPrint('StackTrace: $stackTrace');
+    }
+  }
+
+  /// Remove an unsent dish (with add-ons) or optional add-on line (`Order/DeleteOrderItem`).
+  static Future<Map<String, dynamic>?> deleteOrderItem({
+    required String orderId,
+    required String orderDetailId,
+  }) async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) return null;
+
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.deleteOrderItem,
+        {
+          'orderId': orderId,
+          'orderDetailId': orderDetailId,
+        },
+        method: 'POST',
+      );
+      if (response == null) return null;
+      final isEnvelopeOk = response['isSuccess'] == true;
+      final dataMap = response['data'] is Map ? response['data'] as Map : null;
+      final dataSuccess = dataMap != null && dataMap.containsKey('success')
+          ? dataMap['success'] == true
+          : isEnvelopeOk;
+      final ok = isEnvelopeOk && dataSuccess;
+      final msg =
+          (dataMap?['response']?.toString().isNotEmpty == true &&
+                  dataMap?['response']?.toString().toLowerCase() != 'ok')
+              ? dataMap!['response'].toString()
+              : (response['message']?.toString() ?? 'Failed to delete item');
+      return {
+        'isSuccess': ok,
+        'message': ok ? 'Deleted' : msg,
+        'data': response['data'],
+      };
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in deleteOrderItem: $e');
+      return null;
+    }
+  }
+
+  /// Update kitchen note on an order line (`Order/UpdateItemNote`, max 200 chars).
+  /// `isSuccess` is always true; actual result is in `data.success` / `data.response`.
+  static Future<Map<String, dynamic>?> updateItemNote({
+    required String orderDetailId,
+    required String note,
+  }) async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) return null;
+
+    final safeNote =
+        note.trim().length > 200 ? note.trim().substring(0, 200) : note.trim();
+
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.updateItemNote,
+        {
+          'orderDetailId': orderDetailId,
+          'note': safeNote,
+        },
+        method: 'POST',
+      );
+      if (response == null) return null;
+      final dataMap = response['data'] is Map ? response['data'] as Map : null;
+      final ok = response['isSuccess'] == true && dataMap?['success'] == true;
+      final msg =
+          dataMap?['response']?.toString() ??
+          response['message']?.toString() ??
+          'Failed to update note';
+      return {
+        'isSuccess': ok,
+        'message': ok ? 'Saved' : msg,
+        'data': response['data'],
+      };
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in updateItemNote: $e');
+      return null;
+    }
+  }
+
+  /// Change status of a single order line (`Order/updateOrderStatus`),
+  /// e.g. `6` = cancel line (with its add-ons) or `5` = delivered.
+  /// `isSuccess` is true when `data == "Ok"`.
+  static Future<Map<String, dynamic>?> updateOrderLineStatus({
+    required String orderDetailsId,
+    required int statusId,
+  }) async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) return null;
+
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.updateOrderStatus,
+        {
+          'orderDetailsId': orderDetailsId,
+          'statusId': statusId,
+        },
+        method: 'POST',
+      );
+      if (response == null) return null;
+      final rawData = response['data']?.toString().trim() ?? '';
+      final ok =
+          response['isSuccess'] == true && rawData.toLowerCase() == 'ok';
+      return {
+        'isSuccess': ok,
+        'message':
+            ok
+                ? 'Updated'
+                : (rawData.isNotEmpty
+                    ? rawData
+                    : (response['message']?.toString() ?? 'Failed to update line')),
+        'data': response['data'],
+      };
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in updateOrderLineStatus: $e');
+      return null;
+    }
+  }
+
+  /// Light list of channels (`Order/getOrderChanel`) for the Move Table picker.
+  static Future<List<Map<String, dynamic>>> getOrderChannelList({
+    required int outletId,
+    String channelType = 'Table',
+  }) async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) return [];
+
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.getOrderChannel,
+        {
+          'chanelType': channelType,
+          'outletId': outletId,
+        },
+        method: 'POST',
+      );
+      final raw = response?['data'];
+      if (raw is List) {
+        return raw
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
       }
+      return [];
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in getOrderChannelList: $e');
+      return [];
+    }
+  }
+
+  /// Move an order to another table/channel (`Order/UpdateOrderOrderChannel`).
+  /// `isSuccess` is always true; check `data.response == "Order Updated Successfully !"`.
+  static Future<Map<String, dynamic>?> updateOrderOrderChannel({
+    required String orderId,
+    required String orderChannelId,
+  }) async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) return null;
+
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.updateOrderOrderChannel,
+        {
+          'orderId': orderId,
+          'orderChannelId': orderChannelId,
+        },
+        method: 'POST',
+      );
+      if (response == null) return null;
+      final dataMap = response['data'] is Map ? response['data'] as Map : null;
+      final respText = dataMap?['response']?.toString().trim() ?? '';
+      final ok =
+          response['isSuccess'] == true &&
+          respText.toLowerCase().contains('updated successfully');
+      return {
+        'isSuccess': ok,
+        'message':
+            respText.isNotEmpty
+                ? respText
+                : (response['message']?.toString() ?? 'Failed to move order'),
+        'data': response['data'],
+      };
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in updateOrderOrderChannel: $e');
+      return null;
+    }
+  }
+
+  /// Waiters of the outlet (`Order/getWaiterList`).
+  static Future<List<Map<String, dynamic>>> getWaiterList({
+    required int outletId,
+  }) async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) return [];
+
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.getWaiterList,
+        {'outletId': outletId},
+        method: 'POST',
+      );
+      final raw = response?['data'];
+      if (raw is List) {
+        return raw
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+      return [];
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in getWaiterList: $e');
+      return [];
+    }
+  }
+
+  /// Search customers by name (`Order/getCustomerByName`).
+  static Future<List<Map<String, dynamic>>> getCustomerByName({
+    required String customerName,
+  }) async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) return [];
+
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.getCustomerByName,
+        {'customerName': customerName},
+        method: 'POST',
+      );
+      final raw = response?['data'];
+      if (raw is List) {
+        return raw
+            .whereType<Map>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+      return [];
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in getCustomerByName: $e');
+      return [];
+    }
+  }
+
+  /// Find a running order by exact orderIdentifier (`Order/GetRunningTableSearch`).
+  static Future<Map<String, dynamic>?> getRunningTableSearch({
+    required String searchString,
+    required int outletId,
+  }) async {
+    final isConnected = await checkInternetAndGoForward();
+    if (!isConnected) return null;
+
+    try {
+      return await apiRequestHttpRawBody(
+        ApiConstants.getRunningTableSearch,
+        {
+          'searchString': searchString,
+          'outletId': outletId,
+        },
+        method: 'POST',
+      );
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in getRunningTableSearch: $e');
       return null;
     }
   }
@@ -1625,8 +2615,323 @@ class ApiService {
     }
   }
 
+  /// Get Day-End Summary for an outlet and optional businessDate (`yyyy-MM-dd`).
+  static Future<DaySummaryResponse?> getDaySummary({
+    required int outletId,
+    String? businessDate,
+  }) async {
+    try {
+      final body = <String, dynamic>{
+        'outletId': outletId,
+        'businessDate':
+            (businessDate != null && businessDate.trim().isNotEmpty)
+                ? businessDate.trim()
+                : null,
+      };
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.getDaySummary,
+        body,
+      );
+      if (response is Map<String, dynamic>) {
+        return DaySummaryResponse.fromJson(response);
+      }
+      if (response is Map) {
+        return DaySummaryResponse.fromJson(
+          Map<String, dynamic>.from(response),
+        );
+      }
+      return null;
+    } catch (e, stackTrace) {
+      if (kDebugMode) {
+        debugPrint('Error in getDaySummary: $e');
+        debugPrint('StackTrace: $stackTrace');
+      }
+      return null;
+    }
+  }
+
+  /// Closes the business day for an outlet (requires openOrders == 0).
+  static Future<DaySummaryResponse?> closeDay({
+    required int outletId,
+    String? businessDate,
+  }) async {
+    try {
+      final body = <String, dynamic>{
+        'outletId': outletId,
+        'businessDate':
+            (businessDate != null && businessDate.trim().isNotEmpty)
+                ? businessDate.trim()
+                : null,
+      };
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.closeDay,
+        body,
+      );
+      if (response is Map<String, dynamic>) {
+        return DaySummaryResponse.fromJson(response);
+      }
+      if (response is Map) {
+        return DaySummaryResponse.fromJson(
+          Map<String, dynamic>.from(response),
+        );
+      }
+      return null;
+    } catch (e, stackTrace) {
+      if (kDebugMode) {
+        debugPrint('Error in closeDay: $e');
+        debugPrint('StackTrace: $stackTrace');
+      }
+      return null;
+    }
+  }
+
+  /// Lightweight list of channels for a type (`Order/getOrderChanel`).
+  static Future<List<Map<String, dynamic>>?> getOrderChannelsLight({
+    String chanelType = 'Table',
+    required int outletId,
+  }) async {
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.getOrderChannel,
+        {'chanelType': chanelType, 'outletId': outletId},
+      );
+      if (response == null) return null;
+      final data = response['data'];
+      if (data is! List) return <Map<String, dynamic>>[];
+      return data
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in getOrderChannelsLight: $e');
+      return null;
+    }
+  }
+
+  /// Flat list of order lines (`Order/orderview`).
+  static Future<List<Map<String, dynamic>>?> getOrderView({
+    String? waiterId,
+    DateTime? fromDate,
+    int? isBilled,
+    String searchString = '',
+    String? orderId,
+  }) async {
+    String? ymd(DateTime? d) =>
+        d == null
+            ? null
+            : '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    try {
+      final response = await apiRequestHttpRawBody(ApiConstants.orderView, {
+        'waiterId':
+            (waiterId != null && waiterId.trim().isNotEmpty)
+                ? waiterId.trim()
+                : '00000000-0000-0000-0000-000000000000',
+        'fromDate': ymd(fromDate),
+        'isBilled': isBilled,
+        'searchString': searchString,
+        'orderId': orderId,
+      });
+      if (response == null) return null;
+      final data = response['data'];
+      if (data is! List) return <Map<String, dynamic>>[];
+      return data
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in getOrderView: $e');
+      return null;
+    }
+  }
+
+  /// All KOT tickets of the outlet with their lines (`Order/GetAllKOT`).
+  static Future<List<Map<String, dynamic>>?> getAllKot({
+    required int outletId,
+  }) async {
+    try {
+      final response = await apiRequestHttpRawBody(ApiConstants.getAllKot, {
+        'outletId': outletId,
+      });
+      if (response == null) return null;
+      final data = response['data'];
+      if (data is! List) return <Map<String, dynamic>>[];
+      return data
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in getAllKot: $e');
+      return null;
+    }
+  }
+
+  /// Single KOT print data (`Order/GetKOTById`).
+  static Future<Map<String, dynamic>?> getKotById({
+    required String kotHeadId,
+  }) async {
+    try {
+      final response = await apiRequestHttpRawBody(ApiConstants.getKotById, {
+        'kotHeadId': kotHeadId,
+      });
+      if (response == null || response['isSuccess'] != true) return null;
+      final data = response['data'];
+      if (data is Map<String, dynamic>) return data;
+      if (data is Map) return Map<String, dynamic>.from(data);
+      return null;
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in getKotById: $e');
+      return null;
+    }
+  }
+
+  /// Bill head totals by billId (`Order/GetBillHdDtById`).
+  static Future<Map<String, dynamic>?> getBillHdDtById({
+    required String billId,
+  }) async {
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.getBillHdDtById,
+        {'billId': billId},
+      );
+      if (response == null || response['isSuccess'] != true) return null;
+      final data = response['data'];
+      if (data is Map<String, dynamic>) return data;
+      if (data is Map) return Map<String, dynamic>.from(data);
+      return null;
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in getBillHdDtById: $e');
+      return null;
+    }
+  }
+
+  /// Bills of a specific date (`Order/getBillHeadList`).
+  static Future<List<Map<String, dynamic>>?> getBillHeadList({
+    required DateTime billDate,
+    String searchString = '',
+    required int outletId,
+  }) async {
+    final ymd =
+        '${billDate.year.toString().padLeft(4, '0')}-${billDate.month.toString().padLeft(2, '0')}-${billDate.day.toString().padLeft(2, '0')}';
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.getBillHeadList,
+        {'billDate': ymd, 'searchString': searchString, 'outletId': outletId},
+      );
+      if (response == null) return null;
+      final data = response['data'];
+      if (data is! List) return <Map<String, dynamic>>[];
+      return data
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in getBillHeadList: $e');
+      return null;
+    }
+  }
+
+  /// Order lines of one or more tables for combined billing (`Order/getOrdersForBilling`).
+  static Future<List<Map<String, dynamic>>?> getOrdersForBilling({
+    required List<String> channelIds,
+    bool onlyUnbilled = true,
+    DateTime? fromDate,
+    DateTime? toDate,
+  }) async {
+    String ymd(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    final now = DateTime.now();
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.getOrdersForBilling,
+        {
+          'chanelIdList':
+              channelIds.map((id) => {'chanelId': id}).toList(),
+          'onlyUnbilled': onlyUnbilled,
+          'fromDate': ymd(fromDate ?? now),
+          'toDate': ymd(toDate ?? now),
+        },
+      );
+      if (response == null) return null;
+      final data = response['data'];
+      if (data is! List) return <Map<String, dynamic>>[];
+      return data
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in getOrdersForBilling: $e');
+      return null;
+    }
+  }
+
+  /// Order lines of a customer by mobile number (`Order/getOrdersForBillingByCustName`).
+  static Future<List<Map<String, dynamic>>?> getOrdersForBillingByCustName({
+    required String custMobileNo,
+    int isBilled = 0,
+  }) async {
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.getOrdersForBillingByCustName,
+        {'custMobileNo': custMobileNo, 'isBilled': isBilled},
+      );
+      if (response == null) return null;
+      final data = response['data'];
+      if (data is! List) return <Map<String, dynamic>>[];
+      return data
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in getOrdersForBillingByCustName: $e');
+      return null;
+    }
+  }
+
+  /// Outlet order report in a date range (`Order/GetOrderReportByDate`).
+  static Future<List<Map<String, dynamic>>?> getOrderReportByDate({
+    required int outletId,
+    required DateTime fromDate,
+    required DateTime toDate,
+    int isPaid = 0,
+    bool isBilled = false,
+    bool all = true,
+    bool paidSerch = false,
+    bool billSearch = false,
+  }) async {
+    String ymd(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+    try {
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.getOrderReportByDate,
+        {
+          'outletId': outletId,
+          'fromDate': ymd(fromDate),
+          'toDate': ymd(toDate),
+          'isPaid': isPaid,
+          'isBilled': isBilled,
+          'all': all,
+          'paidSerch': paidSerch,
+          'billSearch': billSearch,
+        },
+      );
+      if (response == null) return null;
+      final data = response['data'];
+      if (data is! List) return <Map<String, dynamic>>[];
+      return data
+          .whereType<Map>()
+          .map((row) => Map<String, dynamic>.from(row))
+          .toList();
+    } catch (e) {
+      if (kDebugMode) debugPrint('Error in getOrderReportByDate: $e');
+      return null;
+    }
+  }
+
   /// Check internet connectivity
   static Future<bool> checkInternetAndGoForward() async {
+    if (_connectivityChecker != null) {
+      return await _connectivityChecker!();
+    }
     return await ConnectivityHelper.hasInternetConnection();
   }
 }

@@ -399,6 +399,18 @@ class BillOrderDetails {
   final String uom;
   final double itemPrice;
   final double totalItemPrice;
+  final String? orderDetailId;
+  final String? parentOrderDetailId;
+  final String? lineType;
+  final String? sizeName;
+
+  bool get isAddOnLine {
+    final lt = (lineType ?? '').trim().toLowerCase();
+    return lt == 'addon' ||
+        lt == 'choice' ||
+        (parentOrderDetailId != null &&
+            parentOrderDetailId!.trim().isNotEmpty);
+  }
 
   double get effectiveUnitPrice {
     if (itemPrice > 0.004) return itemPrice;
@@ -416,6 +428,10 @@ class BillOrderDetails {
     required this.uom,
     required this.itemPrice,
     required this.totalItemPrice,
+    this.orderDetailId,
+    this.parentOrderDetailId,
+    this.lineType,
+    this.sizeName,
   });
 
   factory BillOrderDetails.fromJson(Map<String, dynamic> json) {
@@ -445,6 +461,10 @@ class BillOrderDetails {
       uom: (json['uom'] ?? json['unit'] ?? '').toString(),
       itemPrice: price,
       totalItemPrice: totPrice > 0 ? totPrice : (qty * price),
+      orderDetailId: json['orderDetailId']?.toString(),
+      parentOrderDetailId: json['parentOrderDetailId']?.toString(),
+      lineType: json['lineType']?.toString(),
+      sizeName: json['sizeName']?.toString(),
     );
   }
 
@@ -459,6 +479,11 @@ class BillOrderDetails {
       'uom': uom,
       'itemPrice': itemPrice,
       'totalItemPrice': totalItemPrice,
+      if (orderDetailId != null) 'orderDetailId': orderDetailId,
+      if (parentOrderDetailId != null)
+        'parentOrderDetailId': parentOrderDetailId,
+      if (lineType != null) 'lineType': lineType,
+      if (sizeName != null) 'sizeName': sizeName,
     };
   }
 }

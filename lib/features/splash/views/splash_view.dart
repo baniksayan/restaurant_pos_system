@@ -10,7 +10,6 @@ import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:restaurant_pos_system/features/auth/providers/auth_provider.dart';
 import 'package:restaurant_pos_system/features/chef/providers/chef_provider.dart';
 import 'package:restaurant_pos_system/features/dashboard/providers/dashboard_provider.dart';
-import 'package:restaurant_pos_system/features/menu/views/standalone_menu_view.dart';
 import 'package:restaurant_pos_system/features/billing/providers/tax_provider.dart';
 import 'package:restaurant_pos_system/core/constants/app_strings.dart';
 
@@ -140,73 +139,42 @@ class _SplashViewState extends State<SplashView> with TickerProviderStateMixin {
       await Future.delayed(const Duration(seconds: 2));
 
       if (mounted) {
-        // Restore Chef Session if logged in
-        if (HiveService.isChefLoggedIn()) {
-          final chefProvider = context.read<ChefProvider>();
-          chefProvider.loadFromHive(autoFetch: true);
-          try {
-            context.read<DashboardProvider>().loadLocationsFromHive();
-          } catch (_) {}
-          Navigator.of(context).pushReplacementNamed('/chef');
-          if (kDebugMode) {
-            debugPrint('Chef session restored - navigating directly to /chef');
-          }
-          return;
-        }
-
         final authProvider = context.read<AuthProvider>();
         final isAuthenticated = await authProvider.checkAuthState();
 
+        if (!mounted) return;
+
         if (isAuthenticated) {
-          if (mounted) {
-            setState(() {
-              _statusText = 'Loading restaurant data...';
-            });
-            // Hydrate location & outletId from Hive database immediately on startup
-            context.read<DashboardProvider>().loadLocationsFromHive();
-            context.read<TaxProvider>().initializeTaxData();
+          if (HiveService.isChefLoggedIn()) {
+            final chefProvider = context.read<ChefProvider>();
+            chefProvider.loadFromHive(autoFetch: true);
+            try {
+              context.read<DashboardProvider>().loadLocationsFromHive();
+            } catch (_) {}
+            Navigator.of(context).pushReplacementNamed('/chef');
+            if (kDebugMode) {
+              debugPrint('Chef session restored - navigating to /chef');
+            }
+            return;
           }
-          final companySiteUrl = HiveService.getCompanySiteUrl();
 
-          if (companySiteUrl != null &&
-              companySiteUrl.toLowerCase() == 'menu') {
-            if (mounted) {
-              await authProvider.setupAutoTableSelection(context);
-              if (!mounted) return;
+          setState(() {
+            _statusText = 'Loading restaurant data...';
+          });
+          // Hydrate location & outletId from Hive database immediately on startup
+          context.read<DashboardProvider>().loadLocationsFromHive();
+          context.read<TaxProvider>().initializeTaxData();
 
-              Navigator.of(context).pushReplacement(
-                MaterialPageRoute(
-                  builder:
-                      (context) => StandaloneMenuView(
-                        autoSelectedTableId: authProvider.autoSelectedTableId,
-                        autoSelectedTableName:
-                            authProvider.autoSelectedTableName,
-                      ),
-                ),
-              );
-
-              if (kDebugMode) {
-                debugPrint(
-                  'User restored from saved state with companySiteUrl="Menu" - navigating to standalone menu',
-                );
-              }
-            }
-          } else {
-            if (mounted) {
-              Navigator.of(context).pushReplacementNamed('/dashboard');
-              if (kDebugMode) {
-                debugPrint(
-                  'User restored from saved state - navigating to dashboard',
-                );
-              }
-            }
+          Navigator.of(context).pushReplacementNamed('/dashboard');
+          if (kDebugMode) {
+            debugPrint(
+              'User restored from saved state - navigating to dashboard',
+            );
           }
         } else {
-          if (mounted) {
-            Navigator.of(context).pushReplacementNamed('/login');
-            if (kDebugMode) {
-              debugPrint('No saved auth state - navigating to login');
-            }
+          Navigator.of(context).pushReplacementNamed('/login');
+          if (kDebugMode) {
+            debugPrint('No valid saved auth state - navigating to login');
           }
         }
       }

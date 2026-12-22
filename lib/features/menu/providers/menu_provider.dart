@@ -1,5 +1,5 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:restaurant_pos_system/core/constants/api_constants.dart';
 import 'package:restaurant_pos_system/data/models/menu_api_res_model.dart';
 import '../models/category_model.dart';
 import 'package:restaurant_pos_system/data/remote/api_service.dart';
@@ -9,8 +9,20 @@ class MenuProvider with ChangeNotifier {
   // Menu items from API
   List<Data> _apiMenuItems = [];
 
-  // Categories from API
+  // Menu sections from Order/getMenuSectionWithPagination
+  List<MenuSection> _menuSections = [];
+
+  // Derived categories fallback (when tests seed items without loading sections)
   List<CategoryModel> _categories = [];
+
+  // Pagination state from Product/GetPosMenu
+  int _currentPage = 1;
+  int _totalPageNumber = 1;
+  int _totalRecord = 0;
+  bool _isLoadingMore = false;
+  bool _catalogHasMultiplePages = false;
+  bool _lastLoadUsedServerFilters = false;
+  Timer? _searchDebounce;
 
   String _searchQuery = '';
   String _selectedCategory = 'All';
@@ -31,9 +43,17 @@ class MenuProvider with ChangeNotifier {
 
   // Getters
   List<Data> get apiMenuItems => _apiMenuItems;
+  List<MenuSection> get menuSections => _menuSections;
   List<CategoryModel> get categories => _categories;
   bool get hasMenuItems => _apiMenuItems.isNotEmpty;
-  bool get hasVegItems => _apiMenuItems.any((item) => item.pureVeg == true);
+  bool get hasVegItems =>
+      _apiMenuItems.any((item) => item.pureVeg == true) ||
+      selectedDietaryFilter == 'Veg';
+  bool get isLoadingMore => _isLoadingMore;
+  bool get hasMorePages => _currentPage < _totalPageNumber;
+  int get currentPage => _currentPage;
+  int get totalPageNumber => _totalPageNumber;
+  int get totalRecord => _totalRecord;
   String get searchQuery =>
       _currentTableId != null
           ? (_tableWiseSearchQuery[_currentTableId] ?? '')
@@ -78,29 +98,59 @@ class MenuProvider with ChangeNotifier {
 
   String? get currentTableId => _currentTableId;
 
-  // Get all categories including "All"
+  // Get all menu section names (falling back to item categories when sections
+  // have not been loaded, e.g. in unit/widget tests).
   List<String> get categoryNames {
-    List<String> names = ['All'];
-    for (var category in _categories) {
-      if (category.categoryName.isNotEmpty) {
-        names.add(category.categoryName);
+    final List<String> names = ['All'];
+    if (_menuSections.isNotEmpty) {
+      for (final section in _menuSections) {
+        if (section.isActive && section.menuSectionName.isNotEmpty) {
+          names.add(section.menuSectionName);
+        }
+      }
+    } else {
+      for (final category in _categories) {
+        if (category.categoryName.isNotEmpty) {
+          names.add(category.categoryName);
+        }
       }
     }
-    return names.toSet().toList(); // Remove duplicates
+    return names.toSet().toList();
   }
 
-  // Filtered items based on selected category and search
+  List<int>? get _selectedSectionIds {
+    if (selectedCategory == 'All' || _menuSections.isEmpty) return null;
+    final matched = _menuSections
+        .where(
+          (s) =>
+              s.menuSectionName.toLowerCase() ==
+              selectedCategory.toLowerCase(),
+        )
+        .map((s) => s.menuSectionId)
+        .where((id) => id > 0)
+        .toList();
+    return matched.isNotEmpty ? matched : null;
+  }
+
+  // Filtered items based on selected section/category, dietary filter, and search
   List<Data> get filteredItems {
     var filtered = List<Data>.from(_apiMenuItems);
 
-    // Filter by category (use getter to support table-wise categories)
+    // Filter by menu section or category
     if (selectedCategory != 'All') {
       filtered =
           filtered.where((item) {
+            final sectionName = item.menuSectionName;
+            if (sectionName != null &&
+                sectionName.isNotEmpty &&
+                sectionName.toLowerCase() == selectedCategory.toLowerCase()) {
+              return true;
+            }
             final itemCategory = item.categoryName;
-            if (itemCategory != null && itemCategory.isNotEmpty) {
-              return itemCategory.toLowerCase() ==
-                  selectedCategory.toLowerCase();
+            if (itemCategory != null &&
+                itemCategory.isNotEmpty &&
+                itemCategory.toLowerCase() == selectedCategory.toLowerCase()) {
+              return true;
             }
             return false;
           }).toList();
@@ -120,9 +170,11 @@ class MenuProvider with ChangeNotifier {
       filtered =
           filtered.where((item) {
             final productName = item.productName ?? '';
+            final alias = item.productAlias ?? '';
             final description = item.description ?? '';
             final searchLower = searchQuery.toLowerCase();
             return productName.toLowerCase().contains(searchLower) ||
+                alias.toLowerCase().contains(searchLower) ||
                 description.toLowerCase().contains(searchLower);
           }).toList();
     }
@@ -130,40 +182,50 @@ class MenuProvider with ChangeNotifier {
     return filtered;
   }
 
-  // Extract categories from menu items
+  // Load menu sections from Order/getMenuSectionWithPagination (with category fallback)
   Future<void> loadCategories({required int outletId}) async {
     _isCategoriesLoading = true;
-    _errorMessage = null;
     notifyListeners();
 
     try {
-      // Extract categories from existing menu items
+      final token = HiveService.getAuthToken();
+      if (token.isNotEmpty) {
+        final sections = await ApiService.getMenuSections();
+        if (sections.isNotEmpty) {
+          _menuSections = sections;
+        }
+      }
+
       if (_apiMenuItems.isNotEmpty) {
-        Set<String> uniqueCategories = {};
-        List<CategoryModel> tempCategories = [];
+        final Set<String> uniqueCategories = {};
+        final List<CategoryModel> tempCategories = [];
 
-        for (var item in _apiMenuItems) {
-          final categoryName = item.categoryName;
-          final categoryId = item.categoryId;
+        for (final item in _apiMenuItems) {
+          final sectionOrCategory =
+              (item.menuSectionName != null && item.menuSectionName!.isNotEmpty)
+                  ? item.menuSectionName!
+                  : (item.categoryName ?? '');
+          final categoryId =
+              item.categoryId ?? item.meuSectionId?.toString() ?? '';
 
-          if (categoryName != null &&
-              categoryName.isNotEmpty &&
-              categoryId != null &&
-              !uniqueCategories.contains(categoryName)) {
-            uniqueCategories.add(categoryName);
+          if (sectionOrCategory.isNotEmpty &&
+              !uniqueCategories.contains(sectionOrCategory)) {
+            uniqueCategories.add(sectionOrCategory);
             tempCategories.add(
-              CategoryModel(categoryId: categoryId, categoryName: categoryName),
+              CategoryModel(
+                categoryId: categoryId,
+                categoryName: sectionOrCategory,
+              ),
             );
           }
         }
 
         _categories = tempCategories;
 
-        // Reset selected category if it no longer exists
         final currentCategoryNames = categoryNames;
-        if (_selectedCategory != 'All' &&
-            !currentCategoryNames.contains(_selectedCategory)) {
-          _selectedCategory = 'All';
+        if (selectedCategory != 'All' &&
+            !currentCategoryNames.contains(selectedCategory)) {
+          selectCategory('All');
         }
       }
     } catch (e) {
@@ -174,13 +236,17 @@ class MenuProvider with ChangeNotifier {
     }
   }
 
-  // MAIN FIX: Load menu items from API with token guard
-  Future<void> loadMenuItems({required int outletId}) async {
+  // Load menu items from Product/GetPosMenu with token guard and paging
+  Future<void> loadMenuItems({
+    required int outletId,
+    int pagenumber = 1,
+    bool append = false,
+    bool useActiveFilters = false,
+  }) async {
     final targetOutletId = outletId > 0
         ? outletId
         : (HiveService.getSelectedLocationId() ?? HiveService.getOutletId() ?? 0);
 
-    // OUTLET ID CHECK
     if (targetOutletId <= 0) {
       debugPrint(
         'Invalid outlet ID ($targetOutletId) - skipping menu load in MenuProvider',
@@ -188,74 +254,133 @@ class MenuProvider with ChangeNotifier {
       _apiMenuItems = [];
       _errorMessage = 'Invalid outlet ID. Cannot load menu items.';
       _isLoading = false;
+      _isLoadingMore = false;
       notifyListeners();
       return;
     }
 
-    // Persist active outlet ID for session restoration and app restarts
     HiveService.setOutletId(targetOutletId);
     HiveService.setSelectedLocationId(targetOutletId);
 
-    // TOKEN CHECK - THIS PREVENTS 500 ERRORS ON FIRST LAUNCH
     final token = HiveService.getAuthToken();
     if (token.isEmpty) {
       debugPrint(
         'No auth token available - skipping menu load in MenuProvider',
       );
       _apiMenuItems = [];
-      _errorMessage = null; // Don't show error for expected behavior
+      _errorMessage = null;
       _isLoading = false;
+      _isLoadingMore = false;
       notifyListeners();
       return;
     }
 
-    _isLoading = true;
-    _errorMessage = null;
+    if (append) {
+      if (_isLoadingMore || _isLoading) return;
+      _isLoadingMore = true;
+    } else {
+      _isLoading = true;
+      _errorMessage = null;
+    }
     notifyListeners();
 
     try {
-      final body = {
-        "itemCode": "",
-        "itemName": "",
-        "isItemCode": false,
-        "outletId": targetOutletId,
-      };
-
-      final response = await ApiService.apiRequestHttpRawBody(
-        ApiConstants.getItemSearch,
-        body,
-        method: 'POST',
+      final response = await ApiService.getPosMenu(
+        outletId: targetOutletId,
+        menuSectionIds: useActiveFilters ? _selectedSectionIds : null,
+        searchName: useActiveFilters ? searchQuery.trim() : '',
+        loadOnlyVeg: useActiveFilters && selectedDietaryFilter == 'Veg',
+        pageSize: 100,
+        pagenumber: pagenumber,
       );
 
       if (response != null) {
-        final isSuccess = response['isSuccess'];
-        if (isSuccess != null && isSuccess == true) {
-          final menuApiRes = MenuApiResModel.fromJson(response);
-          final data = menuApiRes.data;
-          if (data != null) {
-            // Deduplicate items by productId to prevent duplicates
-            final uniqueItems = <String, Data>{};
-            for (final item in data) {
-              if (item.productId != null) {
-                uniqueItems[item.productId!] = item;
+        final isSuccess = response['isSuccess'] == true;
+        final message = response['message']?.toString() ?? '';
+        if (isSuccess) {
+          final dataMap = response['data'];
+          final List<dynamic> rawItems =
+              (dataMap is Map && dataMap['items'] is List)
+                  ? (dataMap['items'] as List)
+                  : const [];
+          final paginationMap =
+              (dataMap is Map && dataMap['pagination'] is Map)
+                  ? Map<String, dynamic>.from(dataMap['pagination'] as Map)
+                  : null;
+          final pagination =
+              paginationMap != null
+                  ? PosMenuPagination.fromJson(paginationMap)
+                  : const PosMenuPagination();
+
+          final uniqueItems = <String, Data>{};
+          if (append) {
+            for (final existing in _apiMenuItems) {
+              if (existing.productId != null) {
+                uniqueItems[existing.productId!] = existing;
               }
             }
-            _apiMenuItems = uniqueItems.values.toList();
-          } else {
+          }
+          for (final raw in rawItems) {
+            if (raw is Map) {
+              final parsed = Data.fromPosMenuJson(
+                Map<String, dynamic>.from(raw),
+              );
+              if (parsed.productId != null && parsed.productId!.isNotEmpty) {
+                uniqueItems[parsed.productId!] = parsed;
+              }
+            }
+          }
+
+          _apiMenuItems = uniqueItems.values.toList();
+          _lastLoadUsedServerFilters = useActiveFilters;
+          _currentPage =
+              pagination.pagenumber > 0 ? pagination.pagenumber : pagenumber;
+          _totalPageNumber =
+              pagination.totalPageNumber > 0 ? pagination.totalPageNumber : 1;
+          if (!useActiveFilters && _totalPageNumber > 1) {
+            _catalogHasMultiplePages = true;
+          }
+          _totalRecord =
+              pagination.totalRecord > 0
+                  ? pagination.totalRecord
+                  : _apiMenuItems.length;
+        } else if (message.trim().toLowerCase() == 'no data') {
+          if (!append) {
             _apiMenuItems = [];
+            _currentPage = 1;
+            _totalPageNumber = 1;
+            _totalRecord = 0;
           }
         } else {
-          _errorMessage = 'Failed to load menu items';
+          _errorMessage =
+              message.isNotEmpty ? message : 'Failed to load menu items';
         }
       } else {
-        _errorMessage = 'No response from server';
+        if (!append) {
+          _errorMessage = 'No response from server';
+        }
       }
     } catch (e) {
       _errorMessage = 'Error loading menu items: $e';
     } finally {
       _isLoading = false;
+      _isLoadingMore = false;
       notifyListeners();
     }
+  }
+
+  Future<void> loadMoreMenuItems({required int outletId}) async {
+    if (!hasMorePages || _isLoadingMore || _isLoading) return;
+    final hasActiveFilter =
+        selectedCategory != 'All' ||
+        selectedDietaryFilter != 'All' ||
+        searchQuery.trim().isNotEmpty;
+    await loadMenuItems(
+      outletId: outletId,
+      pagenumber: _currentPage + 1,
+      append: true,
+      useActiveFilters: _lastLoadUsedServerFilters || hasActiveFilter,
+    );
   }
 
   int? _currentOutletId;
@@ -289,6 +414,14 @@ class MenuProvider with ChangeNotifier {
       // Clear previous location's menu data immediately so stale data is never shown
       _apiMenuItems = [];
       _categories = [];
+      if (isDifferentOutlet) {
+        _menuSections = [];
+      }
+      _currentPage = 1;
+      _totalPageNumber = 1;
+      _totalRecord = 0;
+      _catalogHasMultiplePages = false;
+      _lastLoadUsedServerFilters = false;
       _selectedCategory = 'All';
       _selectedDietaryFilter = 'All';
       _searchQuery = '';
@@ -301,10 +434,32 @@ class MenuProvider with ChangeNotifier {
     }
 
     _currentOutletId = targetOutletId;
-    // Load menu items first
-    await loadMenuItems(outletId: targetOutletId);
-    // Then extract categories from menu items
-    await loadCategories(outletId: targetOutletId);
+    await Future.wait([
+      loadCategories(outletId: targetOutletId),
+      loadMenuItems(outletId: targetOutletId),
+    ]);
+  }
+
+  void _scheduleFilteredRefreshIfPaginated() {
+    final outletId = _currentOutletId;
+    if (outletId == null || outletId <= 0) return;
+    if (!_catalogHasMultiplePages &&
+        !_lastLoadUsedServerFilters &&
+        _totalPageNumber <= 1) {
+      return;
+    }
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 300), () {
+      final hasActiveFilter =
+          selectedCategory != 'All' ||
+          selectedDietaryFilter != 'All' ||
+          searchQuery.trim().isNotEmpty;
+      loadMenuItems(
+        outletId: outletId,
+        pagenumber: 1,
+        useActiveFilters: hasActiveFilter,
+      );
+    });
   }
 
   // Update search query
@@ -315,6 +470,7 @@ class MenuProvider with ChangeNotifier {
       _searchQuery = query;
     }
     notifyListeners();
+    _scheduleFilteredRefreshIfPaginated();
   }
 
   // Select category
@@ -325,6 +481,7 @@ class MenuProvider with ChangeNotifier {
       _selectedCategory = category;
     }
     notifyListeners();
+    _scheduleFilteredRefreshIfPaginated();
   }
 
   // Select dietary filter
@@ -335,6 +492,13 @@ class MenuProvider with ChangeNotifier {
       _selectedDietaryFilter = filter;
     }
     notifyListeners();
+    _scheduleFilteredRefreshIfPaginated();
+  }
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    super.dispose();
   }
 
   // Cart operations - REMOVED: No longer track cart quantities in MenuProvider
@@ -391,8 +555,15 @@ class MenuProvider with ChangeNotifier {
   /// Wipes all in-memory menu and category data. Called on logout so a
   /// subsequent login with different company credentials starts fresh.
   void clearMenuData() {
+    _searchDebounce?.cancel();
     _apiMenuItems = [];
+    _menuSections = [];
     _categories = [];
+    _currentPage = 1;
+    _totalPageNumber = 1;
+    _totalRecord = 0;
+    _catalogHasMultiplePages = false;
+    _lastLoadUsedServerFilters = false;
     _currentOutletId = null;
     _searchQuery = '';
     _selectedCategory = 'All';

@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:restaurant_pos_system/core/constants/app_strings.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:restaurant_pos_system/data/remote/api_service.dart';
 import '../../chef/models/chef_order_model.dart';
@@ -16,23 +17,49 @@ class ChefApi {
     DateTime? fromDate,
     DateTime? toDate,
   }) async {
+    final result = await fetchChefOrdersResult(
+      outletId: outletId,
+      statusIds: statusIds,
+      searchBy: searchBy,
+      fromDate: fromDate,
+      toDate: toDate,
+    );
+    return result.data ?? const [];
+  }
+
+  /// Fetch KOT details with structured error vs empty ("No Data") distinction.
+  static Future<ApiCallResult<List<ChefOrder>>> fetchChefOrdersResult({
+    int? outletId,
+    List<int>? statusIds,
+    String searchBy = '',
+    DateTime? fromDate,
+    DateTime? toDate,
+  }) async {
     final effectiveOutletId =
         outletId ?? HiveService.getSelectedLocationId() ?? HiveService.getOutletId();
-    if (effectiveOutletId == null || effectiveOutletId <= 0) return [];
+    if (effectiveOutletId == null || effectiveOutletId <= 0) {
+      return const ApiCallResult(
+        isSuccess: true,
+        data: [],
+        message: '',
+      );
+    }
 
     final ids = statusIds ?? [1, 2, 3]; // New, InProgress, Completed
 
     final now = DateTime.now();
-    final fd = fromDate ?? DateTime(now.year, now.month, now.day);
-    final td = toDate ?? DateTime(now.year, now.month, now.day, 23, 59, 59);
+    final fd = fromDate ?? now;
+    final td = toDate ?? now;
+
+    String formatYmd(DateTime d) =>
+        '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
 
     final body = {
       'statusIds': ids.map((i) => {'statusId': i}).toList(),
       'searchBy': searchBy,
-      'fromDate': fd.toIso8601String(),
-      'toDate': td.toIso8601String(),
+      'fromDate': formatYmd(fd),
+      'toDate': formatYmd(td),
       'outletId': effectiveOutletId,
-      'locationId': effectiveOutletId,
     };
 
     try {
@@ -42,10 +69,33 @@ class ChefApi {
         method: 'POST',
       );
 
-      if (response == null) return [];
+      if (response == null) {
+        return ApiCallResult(
+          isSuccess: false,
+          data: const [],
+          message: AppStrings.auth.noConnection,
+          isNetworkError: true,
+        );
+      }
+
+      if (response is Map && response['isSuccess'] != true) {
+        final msg = (response['message'] ?? '').toString().trim();
+        if (msg.toLowerCase() == 'no data') {
+          return const ApiCallResult(isSuccess: true, data: [], message: '');
+        }
+        return ApiCallResult(
+          isSuccess: false,
+          data: const [],
+          message:
+              msg.isNotEmpty ? msg : AppStrings.auth.somethingWentWrong,
+          statusCode: (response['statusCode'] as num?)?.toInt(),
+        );
+      }
 
       final data = response['data'];
-      if (data == null || data is! List) return [];
+      if (data == null || data is! List) {
+        return const ApiCallResult(isSuccess: true, data: [], message: '');
+      }
 
       // Group rows by KOT ticket (kotHeadId or kotNo)
       final Map<String, List<dynamic>> groups = {};
@@ -250,6 +300,15 @@ class ChefApi {
           }
         }
 
+        final hasNonRejectedRows = rows.any((row) {
+          if (row is! Map) return false;
+          final sid =
+              (row['kotStatusId'] is num)
+                  ? (row['kotStatusId'] as num).toInt()
+                  : int.tryParse(row['kotStatusId']?.toString() ?? '') ?? 1;
+          return sid != 4;
+        });
+
         // Step 4: Parse items and extract true item-specific notes
         for (final r in rows) {
           if (r is! Map) continue;
@@ -269,6 +328,7 @@ class ChefApi {
                   : int.tryParse(r['kotStatusId']?.toString() ?? '') ?? 1;
 
           if (statusId == 4) hasRejected = true;
+          if (statusId == 4 && hasNonRejectedRows) continue;
           if (statusId == 5) hasServed = true;
           if (statusId == 3) hasReady = true;
           if (statusId == 2) hasInProgress = true;
@@ -313,6 +373,9 @@ class ChefApi {
               price: 0.0,
               specialInstructions: itemNote,
               imageUrl: '',
+              orderDetailId: r['orderDetailId']?.toString(),
+              parentOrderDetailId: r['parentOrderDetailId']?.toString(),
+              lineType: r['lineType']?.toString() ?? 'Item',
             ),
           );
         }
@@ -371,34 +434,138 @@ class ChefApi {
         );
       }
 
-      orders.sort((a, b) => b.orderTime.compareTo(a.orderTime));
-      return orders;
+      orders.sort((a, b) => a.orderTime.compareTo(b.orderTime));
+      return ApiCallResult(
+        isSuccess: true,
+        data: orders,
+        message: 'Data Fetched successful',
+        statusCode: 200,
+      );
     } catch (e, st) {
       if (kDebugMode) {
         debugPrint('ChefApi.fetchChefOrders error: $e');
         debugPrint('$st');
       }
-      return [];
+      return ApiCallResult(
+        isSuccess: false,
+        data: const [],
+        message: AppStrings.auth.somethingWentWrong,
+      );
     }
   }
 
-  /// Update a single KOT item's status using the backend API.
+  static ApiCallResult<bool> _parseKotActionResponse(dynamic resp) {
+    if (resp == null) {
+      return ApiCallResult(
+        isSuccess: false,
+        data: false,
+        message: AppStrings.auth.noConnection,
+        isNetworkError: true,
+      );
+    }
+    if (resp is Map && resp['isSuccess'] == true) {
+      return ApiCallResult(
+        isSuccess: true,
+        data: true,
+        message: (resp['message'] ?? 'Status updated').toString(),
+        statusCode: (resp['statusCode'] as num?)?.toInt() ?? 200,
+      );
+    }
+    final msg =
+        (resp is Map ? resp['message']?.toString() : null)?.trim() ?? '';
+    return ApiCallResult(
+      isSuccess: false,
+      data: false,
+      message: msg.isNotEmpty ? msg : AppStrings.auth.somethingWentWrong,
+      statusCode: resp is Map ? (resp['statusCode'] as num?)?.toInt() : null,
+    );
+  }
+
+  /// Update all lines of a whole KOT ticket at once (`Order/UpdateKotHeadStatus`):
+  /// 2 = Start, 3 = Ready, 4 = Reject (+ reason), 5 = Served.
+  static Future<bool> updateKotHeadStatus({
+    required String kotHeadId,
+    required int statusId,
+    String? reason,
+  }) async =>
+      (await updateKotHeadStatusResult(
+        kotHeadId: kotHeadId,
+        statusId: statusId,
+        reason: reason,
+      )).isSuccess;
+
+  static Future<ApiCallResult<bool>> updateKotHeadStatusResult({
+    required String kotHeadId,
+    required int statusId,
+    String? reason,
+  }) async {
+    try {
+      final body = <String, dynamic>{
+        'kotHeadId': kotHeadId,
+        'statusId': statusId,
+        'reason':
+            (statusId == 4 && reason != null)
+                ? (reason.trim().length > 200
+                    ? reason.trim().substring(0, 200)
+                    : reason.trim())
+                : null,
+      };
+      final resp = await ApiService.apiRequestHttpRawBody(
+        'Order/UpdateKotHeadStatus',
+        body,
+        method: 'POST',
+      );
+      return _parseKotActionResponse(resp);
+    } catch (e) {
+      if (kDebugMode) debugPrint('ChefApi.updateKotHeadStatus error: $e');
+      return ApiCallResult(
+        isSuccess: false,
+        data: false,
+        message: AppStrings.auth.somethingWentWrong,
+      );
+    }
+  }
+
+  /// Update a single KOT item's status (`Order/updateKotDetails`).
   static Future<bool> updateKotStatus({
     required String kotId,
     required int statusId,
+    String? reason,
+  }) async =>
+      (await updateKotStatusResult(
+        kotId: kotId,
+        statusId: statusId,
+        reason: reason,
+      )).isSuccess;
+
+  static Future<ApiCallResult<bool>> updateKotStatusResult({
+    required String kotId,
+    required int statusId,
+    String? reason,
   }) async {
     try {
-      final body = {'kotId': kotId, 'statusId': statusId};
+      final body = <String, dynamic>{
+        'kotId': kotId,
+        'statusId': statusId,
+        if (statusId == 4 && reason != null)
+          'reason':
+              reason.trim().length > 200
+                  ? reason.trim().substring(0, 200)
+                  : reason.trim(),
+      };
       final resp = await ApiService.apiRequestHttpRawBody(
         'Order/updateKotDetails',
         body,
         method: 'POST',
       );
-      if (resp == null) return false;
-      return resp['isSuccess'] == true || resp['statusCode'] == 200;
+      return _parseKotActionResponse(resp);
     } catch (e) {
       if (kDebugMode) debugPrint('ChefApi.updateKotStatus error: $e');
-      return false;
+      return ApiCallResult(
+        isSuccess: false,
+        data: false,
+        message: AppStrings.auth.somethingWentWrong,
+      );
     }
   }
 

@@ -110,9 +110,9 @@ class AccessDeniedDialog extends StatelessWidget {
                                   ),
                                   const SizedBox(height: 8),
 
-                                  // Subtitle & Message
+                                  // Primary PDF refusal & role explanation
                                   Text(
-                                    '${AppStrings.auth.accessDeniedSubtitle}\n\n${AppStrings.auth.accessDeniedMessage}',
+                                    '${AppStrings.auth.noPosAppAccess}\n\n${AppStrings.auth.accessDeniedSubtitle} ${AppStrings.auth.accessDeniedMessage}',
                                     textAlign: TextAlign.center,
                                     style: const TextStyle(
                                       fontSize: 13.5,

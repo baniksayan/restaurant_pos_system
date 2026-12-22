@@ -1,16 +1,37 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 import 'package:restaurant_pos_system/core/constants/app_assets.dart';
 import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/core/constants/app_gradients.dart';
+import 'package:restaurant_pos_system/core/constants/app_strings.dart';
+import 'package:restaurant_pos_system/features/auth/providers/auth_provider.dart';
 import 'package:restaurant_pos_system/shared/widgets/animations/fade_in_animation.dart';
 import 'package:restaurant_pos_system/shared/widgets/animations/scale_animation.dart';
-import 'package:restaurant_pos_system/core/constants/app_strings.dart';
 
 class LoginHeader extends StatelessWidget {
   const LoginHeader({super.key});
 
+  String _titleForStep(LoginStep step) {
+    switch (step) {
+      case LoginStep.email:
+      case LoginStep.password:
+        return AppStrings.auth.logIn;
+      case LoginStep.chooseRestaurant:
+        return AppStrings.auth.chooseRestaurant;
+      case LoginStep.chooseRole:
+        return AppStrings.auth.chooseRole;
+      case LoginStep.chooseOutlet:
+        return AppStrings.auth.chooseOutlet;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    LoginStep currentStep = LoginStep.email;
+    try {
+      currentStep = context.watch<AuthProvider>().loginStep;
+    } catch (_) {}
+
     return Column(
       children: [
         // Logo Container matching SplashView
@@ -96,11 +117,11 @@ class LoginHeader extends StatelessWidget {
         ),
         const SizedBox(height: 24),
 
-        // Log In Header Title
+        // Step Header Title
         FadeInAnimation(
           delay: const Duration(milliseconds: 500),
           child: Text(
-            AppStrings.auth.logIn,
+            _titleForStep(currentStep),
             style: const TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.w700,

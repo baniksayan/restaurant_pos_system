@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import 'core/constants/currency_constants.dart';
+import 'core/navigation/app_navigator.dart';
 import 'core/services/app_version_service.dart';
 import 'core/theme/app_theme.dart';
 import 'data/local/hive_service.dart';
@@ -10,6 +11,7 @@ import 'data/local/sync_service.dart';
 
 import 'features/auth/providers/auth_provider.dart';
 import 'features/auth/views/login_view.dart';
+import 'features/auth/views/switch_role_screen.dart';
 import 'features/billing/providers/billing_provider.dart';
 import 'features/billing/providers/tax_provider.dart';
 import 'features/chef/providers/chef_provider.dart';
@@ -18,6 +20,7 @@ import 'features/dashboard/providers/dashboard_provider.dart';
 import 'features/dashboard/providers/navigation_provider.dart';
 import 'features/dashboard/providers/table_provider.dart';
 import 'features/dashboard/views/main_navigation.dart';
+import 'features/day_end/providers/day_end_provider.dart';
 import 'features/menu/providers/menu_provider.dart';
 import 'features/network/providers/network_provider.dart';
 import 'features/order_taking/providers/animated_cart_provider.dart';
@@ -67,7 +70,10 @@ class RestaurantPOSApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
-        ChangeNotifierProvider(create: (_) => AuthProvider()),
+        ChangeNotifierProvider(
+          lazy: false,
+          create: (_) => AuthProvider()..bindSessionCallbacks(),
+        ),
         ChangeNotifierProvider(create: (_) => ChefProvider()),
         ChangeNotifierProvider(create: (_) => OrderProvider()),
         ChangeNotifierProvider(create: (_) => OrdersManagementProvider()),
@@ -81,6 +87,10 @@ class RestaurantPOSApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => ReservationProvider()),
         ChangeNotifierProvider(create: (_) => TaxProvider()..initializeTaxData()),
         ChangeNotifierProvider(create: (_) => BillingProvider()),
+        ChangeNotifierProvider(
+          lazy: false,
+          create: (_) => DayEndProvider()..bindApiCallbacks(),
+        ),
         ChangeNotifierProvider(create: (_) => NetworkProvider()..initialize()),
       ],
       child: Builder(
@@ -95,13 +105,14 @@ class RestaurantPOSApp extends StatelessWidget {
             routes: {
               '/': (context) => const SplashView(),
               '/login': (context) => const LoginView(),
+              '/switch-role': (context) => const SwitchRoleScreen(),
               '/dashboard': (context) => const MainNavigation(),
               '/chef': (context) => const ChefDashboardView(),
             },
             onUnknownRoute: (settings) {
               return MaterialPageRoute(builder: (context) => const LoginView());
             },
-            navigatorKey: GlobalKey<NavigatorState>(),
+            navigatorKey: AppNavigator.rootNavigatorKey,
           );
         },
       ),

@@ -16,6 +16,9 @@ class ChefOrderItem {
   final String? specialInstructions; // Item-wise KOT note
   final String? imageUrl;
   final String category;
+  final String? orderDetailId;
+  final String? parentOrderDetailId;
+  final String lineType;
 
   ChefOrderItem({
     required this.id,
@@ -25,7 +28,15 @@ class ChefOrderItem {
     this.specialInstructions,
     this.imageUrl,
     this.category = 'Main Course',
+    this.orderDetailId,
+    this.parentOrderDetailId,
+    this.lineType = 'Item',
   });
+
+  bool get isAddOnLine =>
+      lineType.trim().toLowerCase() != 'item' ||
+      (parentOrderDetailId != null &&
+          parentOrderDetailId!.trim().isNotEmpty);
 
   ChefOrderItem copyWith({
     String? id,
@@ -35,6 +46,9 @@ class ChefOrderItem {
     String? specialInstructions,
     String? imageUrl,
     String? category,
+    String? orderDetailId,
+    String? parentOrderDetailId,
+    String? lineType,
   }) {
     return ChefOrderItem(
       id: id ?? this.id,
@@ -44,6 +58,9 @@ class ChefOrderItem {
       specialInstructions: specialInstructions ?? this.specialInstructions,
       imageUrl: imageUrl ?? this.imageUrl,
       category: category ?? this.category,
+      orderDetailId: orderDetailId ?? this.orderDetailId,
+      parentOrderDetailId: parentOrderDetailId ?? this.parentOrderDetailId,
+      lineType: lineType ?? this.lineType,
     );
   }
 }

@@ -121,11 +121,25 @@ class BillSuccessDialog extends StatelessWidget {
     return _displayOrderNo;
   }
 
+  bool _isRealTableContext(BuildContext context) {
+    if (tableId == null) return false;
+    String? activeOrderType;
+    try {
+      activeOrderType =
+          Provider.of<NavigationProvider>(context, listen: false)
+              .selectedOrderType;
+    } catch (_) {}
+    return !NavigationProvider.isNonTableChannelSentinel(
+      tableId,
+      activeOrderType: activeOrderType,
+    );
+  }
+
   String _resolveTableName(BuildContext context) {
     if (tableName != null && tableName!.isNotEmpty) return tableName!;
     if (tableId == null) return 'N/A';
     if (tableId == 'PhoneOrder' || tableId == 'Phone') return 'Phone';
-    if (tableId == 'Takeaway') return 'Takeaway';
+    if (NavigationProvider.isNonTableChannelSentinel(tableId)) return tableId!;
     try {
       final tableProvider = Provider.of<TableProvider>(context, listen: false);
       final t = tableProvider.tables
@@ -139,7 +153,10 @@ class BillSuccessDialog extends StatelessWidget {
   String _resolveOrderType() {
     if (orderType != null && orderType!.isNotEmpty) return orderType!;
     if (tableId == 'PhoneOrder' || tableId == 'Phone') return 'Phone Order';
-    if (tableId == 'Takeaway') return 'Takeaway';
+    if (tableId != null &&
+        NavigationProvider.isNonTableChannelSentinel(tableId)) {
+      return tableId!;
+    }
     return 'Dine In';
   }
 
@@ -181,8 +198,7 @@ class BillSuccessDialog extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (tableId != null &&
-        !['PhoneOrder', 'Takeaway', 'Phone'].contains(tableId)) {
+    if (_isRealTableContext(context)) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final tableProvider = Provider.of<TableProvider>(
           context,
@@ -1550,9 +1566,7 @@ class BillSuccessDialog extends StatelessWidget {
   // Handlers
   // ──────────────────────────────────────────────────────────────────────────
   Future<void> _payLater(BuildContext context) async {
-    final isRealTable =
-        tableId != null &&
-        !['PhoneOrder', 'Takeaway', 'Phone'].contains(tableId);
+    final isRealTable = _isRealTableContext(context);
 
     try {
       final billingProvider = Provider.of<BillingProvider>(
@@ -1599,9 +1613,7 @@ class BillSuccessDialog extends StatelessWidget {
   }
 
   Future<void> _finishPartiallyPaid(BuildContext context) async {
-    final isRealTable =
-        tableId != null &&
-        !['PhoneOrder', 'Takeaway', 'Phone'].contains(tableId);
+    final isRealTable = _isRealTableContext(context);
 
     try {
       final billingProvider = Provider.of<BillingProvider>(
@@ -1657,9 +1669,7 @@ class BillSuccessDialog extends StatelessWidget {
 
     final isFinalSettlement = remainingUnbilledCount == 0;
 
-    final isRealTable =
-        tableId != null &&
-        !['PhoneOrder', 'Takeaway', 'Phone'].contains(tableId);
+    final isRealTable = _isRealTableContext(context);
 
     if (isRealTable && isFinalSettlement) {
       try {

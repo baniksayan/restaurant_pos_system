@@ -9,6 +9,7 @@ import 'package:restaurant_pos_system/data/models/pending_bill.dart';
 import 'package:restaurant_pos_system/data/repositories/table_repository.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:restaurant_pos_system/data/models/order_channel.dart';
+import 'package:restaurant_pos_system/data/models/order_channel_types_model.dart';
 
 typedef ConnectivityCheckFn = Future<bool> Function();
 typedef FetchTablesFn = Future<List<RestaurantTable>> Function({
@@ -16,6 +17,7 @@ typedef FetchTablesFn = Future<List<RestaurantTable>> Function({
   required int outletId,
   String? locationName,
 });
+typedef FetchOrderChannelTypesFn = Future<OrderChannelTypesModel?> Function();
 typedef UpdateOrderHeadStatusFn = Future<Map<String, dynamic>?> Function({
   String? token,
   required String orderHeadId,
@@ -36,8 +38,8 @@ typedef OutletIdGetter = int? Function();
 class TableProvider extends ChangeNotifier {
   final ConnectivityCheckFn _checkInternet;
   final FetchTablesFn _fetchTablesApi;
+  final FetchOrderChannelTypesFn _fetchOrderChannelTypesApi;
   final UpdateOrderHeadStatusFn _updateOrderHeadStatusApi;
-  final UpdateOrderChannelStatusFn _updateOrderChannelStatusApi;
   final AuthTokenGetter? _authTokenGetter;
   final OutletIdGetter? _outletIdGetter;
   final Duration _pollingInterval;
@@ -46,7 +48,10 @@ class TableProvider extends ChangeNotifier {
   TableProvider({
     ConnectivityCheckFn? checkInternet,
     FetchTablesFn? fetchTablesApi,
+    FetchOrderChannelTypesFn? fetchOrderChannelTypesApi,
     UpdateOrderHeadStatusFn? updateOrderHeadStatusApi,
+    // Kept optional for test signature compatibility; Setting/UpdateOrderChannelStatus
+    // is admin-only and must never be called from the POS app.
     UpdateOrderChannelStatusFn? updateOrderChannelStatusApi,
     AuthTokenGetter? authTokenGetter,
     OutletIdGetter? outletIdGetter,
@@ -56,13 +61,13 @@ class TableProvider extends ChangeNotifier {
   })  : _checkInternet = checkInternet ?? ConnectivityHelper.hasInternetConnection,
         _fetchTablesApi =
             fetchTablesApi ?? TableRepository.fetchTablesFromOrderChannelAPI,
+        _fetchOrderChannelTypesApi =
+            fetchOrderChannelTypesApi ?? ApiService.getOrderChannelTypes,
         _updateOrderHeadStatusApi =
             updateOrderHeadStatusApi ?? ApiService.updateOrderHeadStatus,
-        _updateOrderChannelStatusApi =
-            updateOrderChannelStatusApi ?? ApiService.updateOrderChannelStatus,
         _authTokenGetter = authTokenGetter,
         _outletIdGetter = outletIdGetter,
-        _pollingInterval = pollingInterval ?? const Duration(seconds: 8),
+        _pollingInterval = pollingInterval ?? const Duration(seconds: 30),
         _skipPaymentReconciliation = skipPaymentReconciliation,
         _isLoading = initialLoading;
 
@@ -86,12 +91,35 @@ class TableProvider extends ChangeNotifier {
   String? _tableApiError;
   List<OrderChannel> _orderChannels = [];
 
+  // Dynamic channel types (Setting/GetOrderChannelTypes -> OrderChannelListByType)
+  List<OrderChannelTypeData> _channelTypes = [];
+  bool _isLoadingChannelTypes = false;
+  String _selectedChannelType = 'Table';
+
   // Getters
   List<RestaurantTable> get tables => _tables;
   bool get isLoading => _isLoading;
   bool get hasCompletedInitialFetch =>
       _hasCompletedInitialFetch || _tables.isNotEmpty;
   String? get error => _error;
+  List<OrderChannelTypeData> get channelTypes =>
+      List.unmodifiable(_channelTypes);
+  bool get isLoadingChannelTypes => _isLoadingChannelTypes;
+  String get selectedChannelType => _selectedChannelType;
+  bool get isSelectedChannelTable =>
+      _selectedChannelType.trim().toLowerCase() == 'table';
+  String get selectedChannelDisplayName {
+    final selectedLower = _selectedChannelType.trim().toLowerCase();
+    for (final t in _channelTypes) {
+      if ((t.orderChannelType ?? '').trim().toLowerCase() == selectedLower) {
+        final label = t.typeName?.trim();
+        if (label != null && label.isNotEmpty) return label;
+      }
+    }
+    return _selectedChannelType.trim().isNotEmpty
+        ? _selectedChannelType.trim()
+        : 'Table';
+  }
   String get selectedLocation =>
       _selectedLocation.isNotEmpty
           ? _selectedLocation
@@ -184,6 +212,87 @@ class TableProvider extends ChangeNotifier {
     return getAuthToken();
   }
 
+  /// Load configured order channel types from `Setting/GetOrderChannelTypes`.
+  Future<void> loadOrderChannelTypes({bool forceRefresh = false}) async {
+    if (!forceRefresh &&
+        (_channelTypes.isNotEmpty || _isLoadingChannelTypes)) {
+      return;
+    }
+    _isLoadingChannelTypes = true;
+    notifyListeners();
+
+    String? channelToRefresh;
+    try {
+      final response = await _fetchOrderChannelTypesApi();
+      if (response != null &&
+          response.isSuccess == true &&
+          response.data != null &&
+          response.data!.isNotEmpty) {
+        final validTypes =
+            response.data!
+                .where((t) => (t.orderChannelType ?? '').trim().isNotEmpty)
+                .toList();
+        if (validTypes.isNotEmpty) {
+          _channelTypes = validTypes;
+          final currentLower = _selectedChannelType.trim().toLowerCase();
+          final hasSelected = _channelTypes.any(
+            (t) =>
+                (t.orderChannelType ?? '').trim().toLowerCase() == currentLower,
+          );
+          if (!hasSelected) {
+            final tableEntry =
+                _channelTypes
+                    .where(
+                      (t) =>
+                          (t.orderChannelType ?? '').trim().toLowerCase() ==
+                          'table',
+                    )
+                    .firstOrNull;
+            final next =
+                (tableEntry?.orderChannelType ??
+                        _channelTypes.first.orderChannelType ??
+                        'Table')
+                    .trim();
+            if (next.toLowerCase() != currentLower) {
+              _selectedChannelType = next;
+              channelToRefresh = next;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('[TableProvider] Failed to load order channel types: $e');
+      }
+    } finally {
+      _isLoadingChannelTypes = false;
+      notifyListeners();
+    }
+
+    if (channelToRefresh != null && _hasCompletedInitialFetch) {
+      await refreshTables(silent: true);
+    }
+  }
+
+  /// Switch active dashboard channel type tab (e.g. Table, Takeaway, Delivery)
+  /// and fetch its channels via `Setting/OrderChannelListByType`.
+  Future<void> selectChannelType(String channelType) async {
+    final normalized = channelType.trim();
+    if (normalized.isEmpty) return;
+    if (_selectedChannelType.trim().toLowerCase() == normalized.toLowerCase() &&
+        _tables.isNotEmpty) {
+      return;
+    }
+
+    _selectedChannelType = normalized;
+    _tables = [];
+    _isLoading = true;
+    _error = null;
+    notifyListeners();
+
+    await refreshTables();
+  }
+
   /// Start background polling timer to automatically keep all devices synchronized
   void startPolling() {
     _pollingTimer?.cancel();
@@ -262,11 +371,19 @@ class TableProvider extends ChangeNotifier {
       debugPrint(
         '[TableProvider] Fetching REAL API tables - Outlet: $outletId, Location: $effectiveLocation',
       );
-      final tables = await _fetchTablesApi(
-        token: token,
-        outletId: outletId,
-        locationName: effectiveLocation,
-      );
+      final tables =
+          isSelectedChannelTable
+              ? await _fetchTablesApi(
+                token: token,
+                outletId: outletId,
+                locationName: effectiveLocation,
+              )
+              : await TableRepository.fetchTablesFromOrderChannelAPI(
+                token: token,
+                outletId: outletId,
+                locationName: effectiveLocation,
+                orderChannelType: _selectedChannelType,
+              );
 
       // Multi-device backend payment synchronization:
       // Check ONLY orders that actually appear billed (by API order flag, billId,
@@ -717,11 +834,21 @@ class TableProvider extends ChangeNotifier {
     int adults = 1,
     int children = 0,
     String? customerName,
+    String? waiterId,
+    String? custPhoneNo,
+    String? customerIdUI,
+    String? orderIdUI,
+    String? orderIdentifier,
+    String? tokenNo,
+    String? custDob,
   }) async {
     try {
       final token = _getAuthToken();
       final userId = HiveService.getUserId();
-      final waiterId = HiveService.getWaiterId(); // You need to implement this
+      final resolvedWaiterId =
+          (waiterId != null && waiterId.trim().isNotEmpty)
+              ? waiterId.trim()
+              : (HiveService.getWaiterId() ?? userId);
 
       if (token == null || userId == null) {
         debugPrint('[Error] Missing authentication credentials');
@@ -731,17 +858,23 @@ class TableProvider extends ChangeNotifier {
       debugPrint('[Table Manager] Table $tableName tapped - Status: available');
       debugPrint('[Popup] Options shown: Occupy & Order, Reserve');
 
-      // Step 1: Create new order using saveOrderHead API
+      // Step 1: Create new order (or update existing order head) using saveOrderHead API
       final orderResponse = await ApiService.saveOrderHead(
         token: token,
         orderChannelId: tableId,
-        waiterId: waiterId ?? userId, // Use userId as fallback
+        waiterId: resolvedWaiterId ?? userId,
         customerName:
             (customerName != null && customerName.trim().isNotEmpty)
                 ? customerName.trim()
                 : 'Walk-in Customer',
-        outletId: outletId, // Use getter instead of private field
+        outletId: outletId,
         userId: userId,
+        custPhoneNo: custPhoneNo?.trim() ?? '',
+        customerIdUI: customerIdUI,
+        orderIdUI: orderIdUI,
+        tokenNo: tokenNo?.trim() ?? '',
+        orderIdentifier: orderIdentifier?.trim() ?? '',
+        custDob: custDob,
         totalAdult: adults,
         totalChild: children,
       );
@@ -777,16 +910,112 @@ class TableProvider extends ChangeNotifier {
           return true;
         }
 
+        _error = 'Order created without ID';
+        notifyListeners();
+        return false;
+      } else {
+        _error =
+            (orderResponse?.message?.trim().isNotEmpty == true)
+                ? orderResponse!.message
+                : (orderResponse?.data?.response ?? 'Failed to create order');
+        ApiService.onDayClosedRefusal?.call(_error);
+        notifyListeners();
         debugPrint(
-          '[Error] Failed to create order - API response: ${orderResponse.message}',
+          '[Error] Failed to create order - API response: $_error',
         );
         return false;
       }
     } catch (e) {
+      _error = 'Error creating order: $e';
+      notifyListeners();
       debugPrint('[Error] Creating order: $e');
       return false;
     }
-    return false;
+  }
+
+  /// Updates an existing order head (`Order/saveOrderHead` with `orderIdUI`).
+  Future<bool> updateOrderHeadInfo({
+    required String orderId,
+    required String orderChannelId,
+    required String customerName,
+    String? waiterId,
+    String? custPhoneNo,
+    String? customerIdUI,
+    String? orderIdentifier,
+    String? tokenNo,
+    String? custDob,
+    int adults = 1,
+    int children = 0,
+  }) async {
+    try {
+      final token = _getAuthToken();
+      final userId = HiveService.getUserId();
+      if (token == null || userId == null) return false;
+
+      final resolvedWaiterId =
+          (waiterId != null && waiterId.trim().isNotEmpty)
+              ? waiterId.trim()
+              : (HiveService.getWaiterId() ?? userId);
+
+      final res = await ApiService.saveOrderHead(
+        token: token,
+        orderChannelId: orderChannelId,
+        waiterId: resolvedWaiterId,
+        customerName:
+            customerName.trim().isNotEmpty
+                ? customerName.trim()
+                : 'Walk-in Customer',
+        outletId: outletId,
+        userId: userId,
+        custPhoneNo: custPhoneNo?.trim() ?? '',
+        customerIdUI: customerIdUI,
+        orderIdUI: orderId,
+        tokenNo: tokenNo?.trim() ?? '',
+        orderIdentifier: orderIdentifier?.trim() ?? '',
+        custDob: custDob,
+        totalAdult: adults,
+        totalChild: children,
+      );
+
+      if (res?.isSuccess == true) {
+        await refreshTables(silent: true);
+        return true;
+      }
+      _error =
+          (res?.message?.trim().isNotEmpty == true)
+              ? res!.message
+              : 'Failed to update order details';
+      notifyListeners();
+      return false;
+    } catch (e) {
+      _error = 'Error updating order details: $e';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Moves an existing order to another table / channel via `Order/UpdateOrderOrderChannel`.
+  Future<bool> moveOrderToChannel({
+    required String orderId,
+    required String targetChannelId,
+  }) async {
+    try {
+      final res = await ApiService.updateOrderOrderChannel(
+        orderId: orderId,
+        orderChannelId: targetChannelId,
+      );
+      if (res != null && res['isSuccess'] == true) {
+        await refreshTables();
+        return true;
+      }
+      _error = res?['message']?.toString() ?? 'Failed to move order';
+      notifyListeners();
+      return false;
+    } catch (e) {
+      _error = 'Error moving order: $e';
+      notifyListeners();
+      return false;
+    }
   }
 
   /// Enhanced local table update with order details
@@ -846,8 +1075,10 @@ class TableProvider extends ChangeNotifier {
         final orderDetailList = orderDetails.data!.first.orderDetailList ?? [];
         final List<Map<String, dynamic>> cartItems =
             orderDetailList.map((item) {
-              // All items returned from getOrderDetailById exist on the backend = KOT generated
-              const bool isKotGenerated = true;
+              final rawKotNo = item.kotNo?.trim() ?? '';
+              final bool hasRealKot =
+                  rawKotNo.isNotEmpty &&
+                  rawKotNo.toLowerCase() != 'kot pending';
 
               final imageUrl = item.imageThumbUrl ?? item.imageUrl;
 
@@ -861,6 +1092,11 @@ class TableProvider extends ChangeNotifier {
                       : item.itemPrice);
 
               return <String, dynamic>{
+                'orderDetailId': item.orderDetailId,
+                'parentOrderDetailId': item.parentOrderDetailId,
+                'lineType': item.lineType ?? 'Item',
+                'sizeName': item.sizeName,
+                'orderStatusId': item.orderStatusId,
                 'productId': item.productId,
                 'productName': item.productName,
                 'quantity': item.productQty,
@@ -868,11 +1104,9 @@ class TableProvider extends ChangeNotifier {
                 'totalPrice': item.totPrice,
                 'imageUrl': imageUrl,
                 'imageThumbUrl': imageUrl,
-                // Mark as KOT generated since these items exist in backend
-                'isKotGenerated': isKotGenerated,
+                'isKotGenerated': hasRealKot,
                 'kotNo': item.kotNo,
                 'kotNumber': item.kotNo,
-                // Additional properties for proper cart item creation
                 'uom': item.uom,
                 'discountPercentage': item.discountPerc ?? 0,
                 'specialNotes': item.instruction,
@@ -1246,45 +1480,13 @@ class TableProvider extends ChangeNotifier {
     }
   }
 
-  /// Explicitly deactivate/remove a physical table from the restaurant's table
-  /// configuration (e.g. broken or permanently out of service).
-  ///
-  /// Never call this when cancelling orders or vacating guests — use
-  /// [removeOrderFromTable] or [clearTable] instead so the table becomes
-  /// [TableStatus.available] again.
+  /// Deactivating or deleting physical tables is restricted to the RMS web
+  /// admin panel (`Setting/UpdateOrderChannelStatus` must not be called from
+  /// the POS app because `isActive: false` hides tables from all staff).
   Future<bool> deletePhysicalTable(String tableId) async {
-    try {
-      final isConnected = await _checkInternet();
-      if (!isConnected) {
-        _error = 'No internet connection. Cannot delete table.';
-        notifyListeners();
-        return false;
-      }
-
-      final token = _getAuthToken();
-      final response = await _updateOrderChannelStatusApi(
-        token: token,
-        orderChannelId: tableId,
-        channelStatusId: 0,
-        status: 'Inactive',
-      );
-      if (!_isApiSuccessResponse(response)) {
-        _error =
-            response?['message']?.toString() ?? 'Failed to remove table.';
-        notifyListeners();
-        return false;
-      }
-
-      _tables.removeWhere((t) => GuidHelper.areEqual(t.id, tableId));
-      _error = null;
-      notifyListeners();
-      return true;
-    } catch (e) {
-      debugPrint('[TableProvider] Error deleting physical table $tableId: $e');
-      _error = 'Error deleting table: $e';
-      notifyListeners();
-      return false;
-    }
+    _error = 'Physical tables can only be deactivated in the RMS web admin.';
+    notifyListeners();
+    return false;
   }
 
   /// Set current active order - NEWLY ADDED METHOD
@@ -1703,6 +1905,9 @@ class TableProvider extends ChangeNotifier {
     _outletId = null;
     _selectedLocation = '';
     _orderChannels = [];
+    _channelTypes = [];
+    _isLoadingChannelTypes = false;
+    _selectedChannelType = 'Table';
     _error = null;
     notifyListeners();
   }

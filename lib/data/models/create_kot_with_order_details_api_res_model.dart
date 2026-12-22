@@ -12,10 +12,14 @@ class CreateKotWithOrderDetailsApiResModel {
   });
 
   CreateKotWithOrderDetailsApiResModel.fromJson(Map<String, dynamic> json) {
-    data = json['data'] != null ? Data.fromJson(json['data']) : null;
-    message = json['message'];
-    isSuccess = json['isSuccess'];
-    statusCode = json['statusCode'];
+    final rawData = json['data'];
+    data =
+        rawData is Map
+            ? Data.fromJson(Map<String, dynamic>.from(rawData))
+            : null;
+    message = json['message']?.toString();
+    isSuccess = json['isSuccess'] is bool ? json['isSuccess'] as bool : null;
+    statusCode = (json['statusCode'] as num?)?.toInt();
   }
 
   Map<String, dynamic> toJson() {
@@ -30,21 +34,141 @@ class CreateKotWithOrderDetailsApiResModel {
   }
 }
 
+class SavedOrderLinesSummary {
+  final List<SavedOrderLine> lines;
+  final SavedOrderTotals? totals;
+
+  const SavedOrderLinesSummary({
+    this.lines = const [],
+    this.totals,
+  });
+
+  factory SavedOrderLinesSummary.fromJson(Map<String, dynamic> json) {
+    final rawLines = json['lines'] as List? ?? const [];
+    final parsedLines = rawLines
+        .whereType<Map>()
+        .map((e) => SavedOrderLine.fromJson(Map<String, dynamic>.from(e)))
+        .toList();
+    final rawTotals = json['totals'];
+    return SavedOrderLinesSummary(
+      lines: parsedLines,
+      totals:
+          rawTotals is Map
+              ? SavedOrderTotals.fromJson(
+                Map<String, dynamic>.from(rawTotals),
+              )
+              : null,
+    );
+  }
+}
+
+class SavedOrderLine {
+  final String? orderDetailId;
+  final String? parentOrderDetailId;
+  final String? lineType;
+  final String? itemId;
+  final String? itemName;
+  final String? sizeName;
+  final num? itemQty;
+  final num? itemPriceExclTax;
+  final num? discountPerc;
+  final num? itemPriceInclTax;
+  final num? finalPrice;
+  final String? comment;
+
+  const SavedOrderLine({
+    this.orderDetailId,
+    this.parentOrderDetailId,
+    this.lineType,
+    this.itemId,
+    this.itemName,
+    this.sizeName,
+    this.itemQty,
+    this.itemPriceExclTax,
+    this.discountPerc,
+    this.itemPriceInclTax,
+    this.finalPrice,
+    this.comment,
+  });
+
+  factory SavedOrderLine.fromJson(Map<String, dynamic> json) {
+    return SavedOrderLine(
+      orderDetailId: json['orderDetailId']?.toString(),
+      parentOrderDetailId: json['parentOrderDetailId']?.toString(),
+      lineType: json['lineType']?.toString(),
+      itemId: json['itemId']?.toString(),
+      itemName: json['itemName']?.toString(),
+      sizeName: json['sizeName']?.toString(),
+      itemQty: json['itemQty'] as num?,
+      itemPriceExclTax: json['itemPriceExclTax'] as num?,
+      discountPerc: json['discountPerc'] as num?,
+      itemPriceInclTax: json['itemPriceInclTax'] as num?,
+      finalPrice: json['finalPrice'] as num?,
+      comment: json['comment']?.toString(),
+    );
+  }
+}
+
+class SavedOrderTotals {
+  final num orderTotalExclTax;
+  final num orderTotalInclTax;
+  final num totalDiscountAmnt;
+
+  const SavedOrderTotals({
+    this.orderTotalExclTax = 0,
+    this.orderTotalInclTax = 0,
+    this.totalDiscountAmnt = 0,
+  });
+
+  factory SavedOrderTotals.fromJson(Map<String, dynamic> json) {
+    return SavedOrderTotals(
+      orderTotalExclTax: (json['orderTotalExclTax'] as num?) ?? 0,
+      orderTotalInclTax: (json['orderTotalInclTax'] as num?) ?? 0,
+      totalDiscountAmnt: (json['totalDiscountAmnt'] as num?) ?? 0,
+    );
+  }
+}
+
 class Data {
   String? response;
   int? kotStatus;
   String? kotHeadId;
   KotDetail? kotDetail;
+  SavedOrderLinesSummary? saved;
 
-  Data({this.response, this.kotStatus, this.kotHeadId, this.kotDetail});
+  Data({
+    this.response,
+    this.kotStatus,
+    this.kotHeadId,
+    this.kotDetail,
+    this.saved,
+  });
 
   Data.fromJson(Map<String, dynamic> json) {
-    response = json['response'];
-    kotStatus = json['kotStatus'];
-    kotHeadId = json['kotHeadId'];
+    if (json['saved'] is Map) {
+      saved = SavedOrderLinesSummary.fromJson(
+        Map<String, dynamic>.from(json['saved'] as Map),
+      );
+    } else if (json['lines'] is List) {
+      // Response from Order/SaveOrderLines
+      saved = SavedOrderLinesSummary.fromJson(json);
+    }
+
+    // Order/CreateKotWithOrderLines nests KOT metadata inside `data.kot`,
+    // whereas legacy responses placed them directly on `data`.
+    final Map<String, dynamic> kotSource =
+        json['kot'] is Map
+            ? Map<String, dynamic>.from(json['kot'] as Map)
+            : json;
+
+    response = kotSource['response']?.toString();
+    kotStatus = (kotSource['kotStatus'] as num?)?.toInt();
+    kotHeadId = kotSource['kotHeadId']?.toString();
     kotDetail =
-        json['kotDetail'] != null
-            ? KotDetail.fromJson(json['kotDetail'])
+        kotSource['kotDetail'] is Map
+            ? KotDetail.fromJson(
+              Map<String, dynamic>.from(kotSource['kotDetail'] as Map),
+            )
             : null;
   }
 
@@ -90,22 +214,24 @@ class KotDetail {
   });
 
   KotDetail.fromJson(Map<String, dynamic> json) {
-    kotNo = json['kotNo'];
-    kotDateTime = json['kotDateTime'];
-    customerName = json['customerName'];
-    customerPhoneNo = json['customerPhoneNo'];
-    waiterName = json['waiterName'];
-    channelName = json['channelName'];
-    orderId = json['orderId'];
-    orderNo = json['orderNo'];
-    kotDateTimeLocal = json['kotDateTimeLocal'];
-    kotNote = json['kotNote'];
-    orderIdentifier = json['orderIdentifier'];
-    if (json['itemList'] != null) {
+    kotNo = json['kotNo']?.toString();
+    kotDateTime = json['kotDateTime']?.toString();
+    customerName = json['customerName']?.toString();
+    customerPhoneNo = json['customerPhoneNo']?.toString();
+    waiterName = json['waiterName']?.toString();
+    channelName = json['channelName']?.toString();
+    orderId = json['orderId']?.toString();
+    orderNo = json['orderNo']?.toString();
+    kotDateTimeLocal = json['kotDateTimeLocal']?.toString();
+    kotNote = json['kotNote']?.toString();
+    orderIdentifier = json['orderIdentifier']?.toString();
+    if (json['itemList'] is List) {
       itemList = <ItemList>[];
-      json['itemList'].forEach((v) {
-        itemList!.add(ItemList.fromJson(v));
-      });
+      for (final v in (json['itemList'] as List)) {
+        if (v is Map) {
+          itemList!.add(ItemList.fromJson(Map<String, dynamic>.from(v)));
+        }
+      }
     }
   }
 
@@ -134,14 +260,33 @@ class ItemList {
   num? itemQty;
   String? uom;
   String? itemNote;
+  String? orderDetailId;
+  String? parentOrderDetailId;
+  String? lineType;
 
-  ItemList({this.itemName, this.itemQty, this.uom, this.itemNote});
+  ItemList({
+    this.itemName,
+    this.itemQty,
+    this.uom,
+    this.itemNote,
+    this.orderDetailId,
+    this.parentOrderDetailId,
+    this.lineType,
+  });
+
+  bool get isAddOnLine =>
+      (lineType != null && lineType!.trim().toLowerCase() != 'item') ||
+      (parentOrderDetailId != null &&
+          parentOrderDetailId!.trim().isNotEmpty);
 
   ItemList.fromJson(Map<String, dynamic> json) {
-    itemName = json['itemName'];
-    itemQty = json['itemQty'];
-    uom = json['uom'];
-    itemNote = json['itemNote'];
+    itemName = json['itemName']?.toString();
+    itemQty = json['itemQty'] as num?;
+    uom = json['uom']?.toString();
+    itemNote = json['itemNote']?.toString();
+    orderDetailId = json['orderDetailId']?.toString();
+    parentOrderDetailId = json['parentOrderDetailId']?.toString();
+    lineType = json['lineType']?.toString();
   }
 
   Map<String, dynamic> toJson() {
@@ -150,6 +295,9 @@ class ItemList {
     data['itemQty'] = itemQty;
     data['uom'] = uom;
     data['itemNote'] = itemNote;
+    data['orderDetailId'] = orderDetailId;
+    data['parentOrderDetailId'] = parentOrderDetailId;
+    data['lineType'] = lineType;
     return data;
   }
 }

@@ -9,7 +9,7 @@ import '../models/chef_order_model.dart';
 import '../providers/chef_provider.dart';
 import 'chef_order_item.dart';
 import 'chef_status_badge.dart';
-// import 'reject_order_dialog.dart'; // Preserved for future reject restoration
+import 'reject_order_dialog.dart';
 import 'package:restaurant_pos_system/core/utils/snackbar_helper.dart';
 
 class ChefOrderCard extends StatefulWidget {
@@ -96,25 +96,65 @@ class _ChefOrderCardState extends State<ChefOrderCard>
   }
   */
 
-  /*
-  // Preserved for future rejection flow restoration
   void _showRejectDialog(BuildContext context) {
     showDialog(
       context: context,
       builder:
           (ctx) => RejectOrderDialog(
             order: widget.order,
-            onConfirmReject: (reason) {
-              context.read<ChefProvider>().rejectOrder(widget.order.id, reason);
-              AppSnackBar.showError(
-                context,
-                'Order #${widget.order.orderNumber} rejected',
+            onConfirmReject: (reason) async {
+              final chefProvider = context.read<ChefProvider>();
+              final ok = await chefProvider.rejectOrder(
+                widget.order.id,
+                reason,
               );
+              if (!context.mounted) return;
+              if (ok) {
+                AppSnackBar.showError(
+                  context,
+                  'Order #${widget.order.orderNumber} rejected',
+                );
+              } else {
+                AppSnackBar.showError(
+                  context,
+                  chefProvider.errorMessage ??
+                      'Could not reject Order #${widget.order.orderNumber}.',
+                );
+              }
             },
           ),
     );
   }
-  */
+
+  void _showRejectItemDialog(BuildContext context, ChefOrderItem item) {
+    showDialog(
+      context: context,
+      builder:
+          (ctx) => RejectOrderDialog(
+            order: widget.order,
+            itemName: '${item.quantity}× ${item.name}',
+            onConfirmReject: (reason) async {
+              final chefProvider = context.read<ChefProvider>();
+              final ok = await chefProvider.rejectOrderItem(
+                widget.order.id,
+                item.id,
+                reason,
+                orderDetailId: item.orderDetailId,
+              );
+              if (!context.mounted) return;
+              if (ok) {
+                AppSnackBar.showError(context, '${item.name} rejected');
+              } else {
+                AppSnackBar.showError(
+                  context,
+                  chefProvider.errorMessage ??
+                      'Could not reject ${item.name}. Please try again.',
+                );
+              }
+            },
+          ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -251,7 +291,9 @@ class _ChefOrderCardState extends State<ChefOrderCard>
                             ),
                             const SizedBox(width: 3.5),
                             Text(
-                              order.timeAgo,
+                              order.waitingMinutes != null
+                                  ? '${order.waitingMinutes}m'
+                                  : order.timeAgo,
                               style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w700,
@@ -320,7 +362,21 @@ class _ChefOrderCardState extends State<ChefOrderCard>
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     // Items List
-                    ...order.items.map((item) => ChefOrderItemTile(item: item)),
+                    ...order.items.map((item) {
+                      final canRejectDish =
+                          (order.status == ChefOrderStatus.pending ||
+                              order.status == ChefOrderStatus.preparing) &&
+                          !_isHandedOver &&
+                          !item.isAddOnLine &&
+                          item.id.isNotEmpty;
+                      return ChefOrderItemTile(
+                        item: item,
+                        onReject:
+                            canRejectDish
+                                ? () => _showRejectItemDialog(context, item)
+                                : null,
+                      );
+                    }),
 
                     // Kitchen Note (Whole-KOT special note)
                     if (order.kitchenNote != null &&
@@ -411,11 +467,11 @@ class _ChefOrderCardState extends State<ChefOrderCard>
       return _buildHandedOverBanner(remainingSeconds: _remainingSeconds);
     }
 
+    final isBusy = provider.isOrderUpdating(order.id);
+
     switch (order.status) {
       case ChefOrderStatus.pending:
-        // Step 1 (Queue Tab): Single primary action -> ACCEPT ORDER
-        // NOTE: The Reject action is commented out per requirement.
-        /*
+        // Step 1 (Queue Tab): Start (2) or Reject (4 + reason) via UpdateKotHeadStatus
         return Row(
           children: [
             Expanded(
@@ -428,7 +484,7 @@ class _ChefOrderCardState extends State<ChefOrderCard>
                   ),
                   padding: const EdgeInsets.symmetric(vertical: 11),
                 ),
-                onPressed: () => _showRejectDialog(context),
+                onPressed: isBusy ? null : () => _showRejectDialog(context),
                 child: const Text(
                   'REJECT',
                   style: TextStyle(
@@ -441,7 +497,7 @@ class _ChefOrderCardState extends State<ChefOrderCard>
             ),
             const SizedBox(width: 8),
             Expanded(
-              child: FilledButton(
+              child: FilledButton.icon(
                 style: FilledButton.styleFrom(
                   backgroundColor: AppColors.primary,
                   shape: RoundedRectangleBorder(
@@ -449,55 +505,38 @@ class _ChefOrderCardState extends State<ChefOrderCard>
                   ),
                   padding: const EdgeInsets.symmetric(vertical: 11),
                 ),
-                onPressed: () {
-                  provider.approveOrder(order.id);
-                  AppSnackBar.showSuccess(
-                    context,
-                    'Order #${order.orderNumber} Approved -> Moved to Preparing',
-                    duration: const Duration(seconds: 1),
-                  );
-                },
-                child: const Text(
-                  'APPROVE',
+                icon: const Icon(Icons.check_circle_outline_rounded, size: 17),
+                label: const Text(
+                  'START',
                   style: TextStyle(
                     fontWeight: FontWeight.w800,
                     fontSize: 12.5,
                     letterSpacing: 0.4,
                   ),
                 ),
+                onPressed:
+                    isBusy
+                        ? null
+                        : () async {
+                          final ok = await provider.approveOrder(order.id);
+                          if (!context.mounted) return;
+                          if (ok) {
+                            AppSnackBar.showSuccess(
+                              context,
+                              'Order #${order.orderNumber} Started -> Preparing',
+                              duration: const Duration(seconds: 1),
+                            );
+                          } else {
+                            AppSnackBar.showError(
+                              context,
+                              provider.errorMessage ??
+                                  'Could not start Order #${order.orderNumber}.',
+                            );
+                          }
+                        },
               ),
             ),
           ],
-        );
-        */
-        return SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-              padding: const EdgeInsets.symmetric(vertical: 12),
-            ),
-            icon: const Icon(Icons.check_circle_outline_rounded, size: 18),
-            label: const Text(
-              'ACCEPT ORDER',
-              style: TextStyle(
-                fontWeight: FontWeight.w800,
-                fontSize: 13,
-                letterSpacing: 0.4,
-              ),
-            ),
-            onPressed: () {
-              provider.approveOrder(order.id);
-              AppSnackBar.showSuccess(
-                context,
-                'Order #${order.orderNumber} Accepted -> Moved to Preparing',
-                duration: const Duration(seconds: 1),
-              );
-            },
-          ),
         );
 
       case ChefOrderStatus.preparing:
@@ -521,14 +560,26 @@ class _ChefOrderCardState extends State<ChefOrderCard>
                 letterSpacing: 0.4,
               ),
             ),
-            onPressed: () {
-              provider.markReadyToServe(order.id);
-              AppSnackBar.showSuccess(
-                context,
-                'Order #${order.orderNumber} Prepared -> Ready for Waiter Pickup',
-                duration: const Duration(seconds: 1),
-              );
-            },
+            onPressed:
+                isBusy
+                    ? null
+                    : () async {
+                      final ok = await provider.markReadyToServe(order.id);
+                      if (!context.mounted) return;
+                      if (ok) {
+                        AppSnackBar.showSuccess(
+                          context,
+                          'Order #${order.orderNumber} Prepared -> Ready for Waiter Pickup',
+                          duration: const Duration(seconds: 1),
+                        );
+                      } else {
+                        AppSnackBar.showError(
+                          context,
+                          provider.errorMessage ??
+                              'Could not mark Order #${order.orderNumber} ready.',
+                        );
+                      }
+                    },
           ),
         );
 

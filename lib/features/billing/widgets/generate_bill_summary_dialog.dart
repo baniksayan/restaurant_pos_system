@@ -22,6 +22,7 @@ import 'package:restaurant_pos_system/data/remote/api_service.dart';
 import 'package:restaurant_pos_system/data/models/order_detail_api_response_model.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:restaurant_pos_system/features/dashboard/providers/table_provider.dart';
+import 'package:restaurant_pos_system/features/day_end/providers/day_end_provider.dart';
 import 'package:restaurant_pos_system/features/order_taking/providers/order_provider.dart';
 
 class GenerateBillSummaryDialog extends StatefulWidget {
@@ -85,8 +86,22 @@ class GenerateBillSummaryDialog extends StatefulWidget {
 class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
   final _formKey = GlobalKey<FormState>();
   final _phoneController = TextEditingController();
+  final _billDiscountController = TextEditingController();
+  final _specialDiscountController = TextEditingController();
+  final _specialReasonController = TextEditingController();
+  bool _showDiscountSection = false;
 
   late String _resolvedOrderNumber;
+
+  int get _billDiscountPercent {
+    final v = int.tryParse(_billDiscountController.text.trim()) ?? 0;
+    return v.clamp(0, 100);
+  }
+
+  int get _specialDiscountPercent {
+    final v = int.tryParse(_specialDiscountController.text.trim()) ?? 0;
+    return v.clamp(0, 100);
+  }
 
   static String _cleanOrderNumber(String? raw) {
     if (raw == null) return '';
@@ -197,6 +212,9 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
   @override
   void dispose() {
     _phoneController.dispose();
+    _billDiscountController.dispose();
+    _specialDiscountController.dispose();
+    _specialReasonController.dispose();
     super.dispose();
   }
 
@@ -241,7 +259,7 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
       }
       final unbilled =
           serverList
-              .where((i) => (i.generatedBillNo ?? '').isEmpty)
+              .where((i) => (i.generatedBillNo ?? '').isEmpty && !i.isCancelled)
               .toList();
       if (mounted) {
         setState(() {
@@ -249,7 +267,11 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
           _unbilledItems = unbilled;
           // Default to everything selected — a cashier who never touches
           // the picker gets the same result as billing the whole order.
-          _selectedIds = unbilled.map((i) => i.orderDetailId ?? '').toSet();
+          _selectedIds =
+              unbilled
+                  .map((i) => i.orderDetailId ?? '')
+                  .where((id) => id.isNotEmpty)
+                  .toSet();
         });
       }
     } catch (e) {
@@ -260,13 +282,65 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
   }
 
   void _toggleItem(String orderDetailId) {
+    if (orderDetailId.isEmpty) return;
     setState(() {
-      if (_selectedIds.contains(orderDetailId)) {
-        _selectedIds.remove(orderDetailId);
+      final clicked =
+          _unbilledItems
+              .where((i) => i.orderDetailId == orderDetailId)
+              .firstOrNull;
+      // Keep child add-ons paired with their parent dish so we never send a
+      // lone add-on ID to createBill.
+      String targetDishId = orderDetailId;
+      if (clicked != null && clicked.isAddOnLine) {
+        final pid = (clicked.parentOrderDetailId ?? '').trim();
+        final hasParent =
+            pid.isNotEmpty &&
+            _unbilledItems.any((i) => i.orderDetailId == pid);
+        if (hasParent) {
+          targetDishId = pid;
+        }
+      }
+
+      final relatedIds = <String>{
+        targetDishId,
+        for (final i in _unbilledItems)
+          if ((i.parentOrderDetailId ?? '').trim() == targetDishId &&
+              (i.orderDetailId ?? '').isNotEmpty)
+            i.orderDetailId!,
+      };
+
+      final isCurrentlySelected = _selectedIds.contains(targetDishId);
+      if (isCurrentlySelected) {
+        _selectedIds.removeAll(relatedIds);
       } else {
-        _selectedIds.add(orderDetailId);
+        _selectedIds.addAll(relatedIds);
       }
     });
+  }
+
+  List<String>? _selectedDishOrderDetailIdsForSplit() {
+    if (!_splitMode) return null;
+    final allIds =
+        _unbilledItems
+            .map((i) => i.orderDetailId ?? '')
+            .where((id) => id.isNotEmpty)
+            .toSet();
+    // All unbilled items covered -> pass null so createBill receives
+    // GetOrderDetalForBill.orderDetailId unchanged.
+    if (allIds.isNotEmpty && _selectedIds.containsAll(allIds)) {
+      return null;
+    }
+    final dishIds =
+        _unbilledItems
+            .where(
+              (i) =>
+                  (i.orderDetailId ?? '').isNotEmpty &&
+                  _selectedIds.contains(i.orderDetailId) &&
+                  !i.isAddOnLine,
+            )
+            .map((i) => i.orderDetailId!)
+            .toList();
+    return dishIds.isNotEmpty ? dishIds : _selectedIds.toList();
   }
 
   /// The items this specific bill actually covers.
@@ -284,7 +358,7 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
     // No saved order (or the list has not arrived yet): the local cart is all
     // we have, and for a brand-new order it is also correct.
     if (!_canSplit || !_unbilledLoaded) {
-      return widget.cartItems;
+      return widget.cartItems.where((c) => !c.isCancelled).toList();
     }
 
     final navProvider = context.read<NavigationProvider>();
@@ -331,6 +405,14 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
             tableId: widget.tableId ?? '',
             tableName: tableName,
             specialNotes: i.instruction,
+            sizeName: i.sizeName,
+            orderDetailId: i.orderDetailId,
+            parentOrderDetailId: i.parentOrderDetailId,
+            lineType:
+                (i.lineType != null && i.lineType!.trim().isNotEmpty)
+                    ? i.lineType!.trim()
+                    : 'Item',
+            orderStatusId: i.orderStatusId,
           );
         })
         .toList();
@@ -348,8 +430,13 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
         final subtotal = billingProvider.calculateSubtotal(
           effectiveCartItems,
         );
+        final billDiscAmt = subtotal * (_billDiscountPercent / 100.0);
+        final splDiscAmt = subtotal * (_specialDiscountPercent / 100.0);
+        final totalDiscount = (billDiscAmt + splDiscAmt).clamp(0.0, subtotal);
+        final taxableSubtotal =
+            (subtotal - totalDiscount).clamp(0.0, subtotal).toDouble();
         // Live rate, same source the cart footer uses. Must not be hardcoded
-        // — see BillingProvider.calculateGST.
+        // — see BillingProvider.calculateGST. Spec 6.G: Tax applies on amount after discounts.
         final gstPercentage = taxProvider.totalGstPercentage;
 
         // No rates loaded means we cannot price this bill. Showing the
@@ -357,8 +444,14 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
         // and then charge them the taxed one — the server applies the rate
         // regardless of what this screen managed to fetch.
         final taxUnavailable = !taxProvider.hasTaxData;
-        final gstAmount = billingProvider.calculateGST(subtotal, gstPercentage);
-        final total = billingProvider.calculateTotal(subtotal, gstAmount);
+        final gstAmount = billingProvider.calculateGST(
+          taxableSubtotal,
+          gstPercentage,
+        );
+        final total = billingProvider.calculateTotal(
+          taxableSubtotal,
+          gstAmount,
+        );
 
         return Material(
           type: MaterialType.transparency,
@@ -473,9 +566,15 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
                                           const SizedBox(height: 12),
                                         ],
 
+                                        // Discounts Section (Bill Discount % & Special Discount %)
+                                        _buildDiscountSection(),
+                                        const SizedBox(height: 12),
+
                                         // Bill Amount & Breakdown
                                         _buildBillBreakdownSection(
                                           subtotal: subtotal,
+                                          billDiscountAmount: billDiscAmt,
+                                          specialDiscountAmount: splDiscAmt,
                                           gstAmount: gstAmount,
                                           gstPercentage: gstPercentage,
                                           total: total,
@@ -874,8 +973,175 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
     );
   }
 
+  Widget _buildDiscountSection() {
+    final hasDiscount =
+        _billDiscountPercent > 0 || _specialDiscountPercent > 0;
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.70),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color:
+              hasDiscount
+                  ? AppColors.primary.withValues(alpha: 0.35)
+                  : Colors.white.withValues(alpha: 0.90),
+          width: 1,
+        ),
+      ),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () {
+              HapticHelper.triggerFeedback();
+              setState(() => _showDiscountSection = !_showDiscountSection);
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.local_offer_outlined,
+                    size: 16,
+                    color: hasDiscount ? AppColors.primary : AppColors.textSecondary,
+                  ),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'Discounts',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  if (hasDiscount)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.primary.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Text(
+                        '${(_billDiscountPercent + _specialDiscountPercent).clamp(0, 100)}% off',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.primary,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(width: 4),
+                  Icon(
+                    _showDiscountSection
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 20,
+                    color: AppColors.textSecondary,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_showDiscountSection) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    controller: _billDiscountController,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'Bill Disc %',
+                      hintText: '0',
+                      isDense: true,
+                      filled: true,
+                      fillColor: Colors.white.withValues(alpha: 0.8),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                    validator: (value) {
+                      final raw = value?.trim() ?? '';
+                      if (raw.isEmpty) return null;
+                      final n = int.tryParse(raw);
+                      if (n == null || n < 0 || n > 100) {
+                        return '0–100%';
+                      }
+                      return null;
+                    },
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextFormField(
+                    controller: _specialDiscountController,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: 'Special Disc %',
+                      hintText: '0',
+                      isDense: true,
+                      filled: true,
+                      fillColor: Colors.white.withValues(alpha: 0.8),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onChanged: (_) => setState(() {}),
+                    validator: (value) {
+                      final raw = value?.trim() ?? '';
+                      if (raw.isEmpty) return null;
+                      final n = int.tryParse(raw);
+                      if (n == null || n < 0 || n > 100) {
+                        return '0–100%';
+                      }
+                      return null;
+                    },
+                  ),
+                ),
+              ],
+            ),
+            if (_specialDiscountPercent > 0) ...[
+              const SizedBox(height: 8),
+              TextFormField(
+                controller: _specialReasonController,
+                decoration: InputDecoration(
+                  labelText: 'Special Discount Reason *',
+                  hintText: 'Required when Special Disc > 0',
+                  isDense: true,
+                  filled: true,
+                  fillColor: Colors.white.withValues(alpha: 0.8),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                ),
+                validator: (value) {
+                  if (_specialDiscountPercent > 0 &&
+                      (value == null || value.trim().isEmpty)) {
+                    return 'Reason is required for special discount';
+                  }
+                  return null;
+                },
+              ),
+            ],
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildBillBreakdownSection({
     required double subtotal,
+    double billDiscountAmount = 0,
+    double specialDiscountAmount = 0,
     required double gstAmount,
     required double gstPercentage,
     required double total,
@@ -906,6 +1172,20 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
           ),
           const SizedBox(height: 8),
           _buildBreakdownRow(label: AppStrings.subtotal, amount: subtotal),
+          if (billDiscountAmount > 0.004) ...[
+            const SizedBox(height: 4),
+            _buildBreakdownRow(
+              label: 'Bill Discount ($_billDiscountPercent%)',
+              amount: -billDiscountAmount,
+            ),
+          ],
+          if (specialDiscountAmount > 0.004) ...[
+            const SizedBox(height: 4),
+            _buildBreakdownRow(
+              label: 'Special Discount ($_specialDiscountPercent%)',
+              amount: -specialDiscountAmount,
+            ),
+          ],
           const SizedBox(height: 4),
           if (taxUnavailable)
             Row(
@@ -1003,6 +1283,9 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
     /// than refusing to quote one.
     bool taxUnavailable = false,
   }) {
+    final isDayClosed =
+        DayEndProvider.maybeOf(context, listen: true)?.isDayClosed ?? false;
+
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
       decoration: BoxDecoration(
@@ -1014,53 +1297,72 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
           ),
         ),
       ),
-      child: SizedBox(
-        width: double.infinity,
-        child: ElevatedButton(
-          onPressed:
-              (billingProvider.isGenerating ||
-                      _loadingSplitItems ||
-                      _nothingLeftToBill ||
-                      (taxUnavailable && total <= 0) ||
-                      (_splitMode && _selectedIds.isEmpty))
-                  ? null
-                  : () async {
-                    await _handleConfirmAndPrintBill(
-                      context,
-                      billingProvider,
-                      subtotal,
-                      gstAmount,
-                      total,
-                    );
-                  },
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.primary,
-            foregroundColor: Colors.white,
-            elevation: 3,
-            shadowColor: AppColors.primary.withValues(alpha: 0.35),
-            padding: const EdgeInsets.symmetric(vertical: 12),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (isDayClosed) ...[
+            const Text(
+              DayEndProvider.dayClosedRefusalMessage,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: AppColors.error,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 6),
+          ],
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton(
+              onPressed:
+                  (isDayClosed ||
+                          billingProvider.isGenerating ||
+                          _loadingSplitItems ||
+                          _nothingLeftToBill ||
+                          (taxUnavailable && total <= 0) ||
+                          (_splitMode && _selectedIds.isEmpty))
+                      ? null
+                      : () async {
+                        await _handleConfirmAndPrintBill(
+                          context,
+                          billingProvider,
+                          subtotal,
+                          gstAmount,
+                          total,
+                        );
+                      },
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: Colors.white,
+                elevation: 3,
+                shadowColor: AppColors.primary.withValues(alpha: 0.35),
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+              child:
+                  billingProvider.isGenerating
+                      ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          valueColor: AlwaysStoppedAnimation(Colors.white),
+                        ),
+                      )
+                      : Text(
+                        _splitMode ? 'Print Split Bill' : 'Print Bill',
+                        style: const TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.2,
+                        ),
+                      ),
             ),
           ),
-          child: billingProvider.isGenerating
-              ? const SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: CircularProgressIndicator(
-                    strokeWidth: 2,
-                    valueColor: AlwaysStoppedAnimation(Colors.white),
-                  ),
-                )
-              : Text(
-                  _splitMode ? 'Print Split Bill' : 'Print Bill',
-                  style: const TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.bold,
-                    letterSpacing: 0.2,
-                  ),
-                ),
-        ),
+        ],
       ),
     );
   }
@@ -1072,6 +1374,11 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
     double gstAmount,
     double total,
   ) async {
+    if (DayEndProvider.maybeOf(context)?.isDayClosed == true) {
+      AppSnackBar.showError(context, DayEndProvider.dayClosedRefusalMessage);
+      return;
+    }
+
     if (!_formKey.currentState!.validate()) return;
 
     if (_splitMode && _selectedIds.isEmpty) {
@@ -1145,12 +1452,15 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
         gstAmount: gstAmount,
         total: total,
         orderId: widget.orderId,
-        selectedOrderDetailIds: _splitMode ? _selectedIds.toList() : null,
+        selectedOrderDetailIds: _selectedDishOrderDetailIdsForSplit(),
         customerPhoneOverride: customerInfo.phone,
         customerFirstNameOverride: customerInfo.firstName,
         customerLastNameOverride: customerInfo.lastName,
         customerIdOverride: customerInfo.customerId,
         paymentDetails: tenders.map((t) => t.toPaymentDetail()).toList(),
+        discountPercBillHd: _billDiscountPercent,
+        splDisPer: _specialDiscountPercent,
+        splDisReason: _specialReasonController.text.trim(),
       );
 
       if (context.mounted) {
@@ -1224,6 +1534,9 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
       }
     } catch (e) {
       if (context.mounted) {
+        DayEndProvider.maybeOf(
+          context,
+        )?.markDayClosedFromRefusal(billingProvider.errorMessage);
         AppSnackBar.showError(
           context,
           billingProvider.errorMessage ?? 'Error generating bill: $e',
@@ -1249,6 +1562,12 @@ class _OrderItemRowTileState extends State<_OrderItemRowTile> {
   Widget build(BuildContext context) {
     final itemTotal = widget.item.price * widget.item.quantity;
 
+    final isAddOn = widget.item.isAddOnLine;
+    final displayName =
+        isAddOn && !widget.item.name.trim().startsWith('+')
+            ? '+ ${widget.item.name}'
+            : widget.item.name;
+
     return InkWell(
       onTap: () {
         HapticHelper.triggerFeedback();
@@ -1258,7 +1577,7 @@ class _OrderItemRowTileState extends State<_OrderItemRowTile> {
       },
       borderRadius: BorderRadius.circular(8),
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 2),
+        padding: EdgeInsets.fromLTRB(isAddOn ? 14 : 2, 5, 2, 5),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1272,11 +1591,15 @@ class _OrderItemRowTileState extends State<_OrderItemRowTile> {
                     children: [
                       Expanded(
                         child: Text(
-                          widget.item.name,
-                          style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.textPrimary,
+                          displayName,
+                          style: TextStyle(
+                            fontSize: isAddOn ? 11.5 : 12.5,
+                            fontWeight:
+                                isAddOn ? FontWeight.w500 : FontWeight.w600,
+                            color:
+                                isAddOn
+                                    ? AppColors.textSecondary
+                                    : AppColors.textPrimary,
                             height: 1.25,
                           ),
                           maxLines: _isExpanded ? null : 1,

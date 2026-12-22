@@ -7,9 +7,17 @@ class StorageKeys {
   static const String syncQueueBox = 'sync_queue';
   static const String posBox = 'pos';
   static const String authBox = 'auth';
+  static const String secureAuthBox = 'auth_secure';
 
   // Storage Item Keys
   static const String token = 'token';
+  static const String refreshToken = 'refresh_token';
+  static const String tokenExpiresAt = 'token_expires_at';
+  static const String siteId = 'site_id';
+  static const String restaurantName = 'restaurant_name';
+  static const String authRoles = 'auth_roles';
+  static const String activeRole = 'active_role';
+  static const String loggedInEmail = 'logged_in_email';
   static const String authData = 'auth_data';
   static const String userId = 'userId';
   static const String waiterId = 'waiterId';

@@ -32,11 +32,123 @@ class CartItemCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final cartProvider = Provider.of<AnimatedCartProvider>(context);
 
+    if (item.isAddOnLine) {
+      return _buildIndentedAddOnCard(context);
+    }
+
     if (item.isKotGenerated) {
       return _buildKotGeneratedCard(context);
     }
 
     return _buildPendingItemCard(context, cartProvider);
+  }
+
+  Widget _buildIndentedAddOnCard(BuildContext context) {
+    final isCancelled = item.isCancelled;
+    final canEditLine = !isCancelled && item.canEdit;
+    final cleanName =
+        item.name.trim().startsWith('+')
+            ? item.name.trim()
+            : '+ ${item.name.trim()}';
+    return Padding(
+      padding: const EdgeInsets.only(left: 24),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: canEditLine ? onEdit : null,
+          borderRadius: BorderRadius.circular(10),
+          child: Container(
+            decoration: BoxDecoration(
+              color: const Color(0xFFF8FAFC),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color:
+                    isCancelled
+                        ? Colors.red.withValues(alpha: 0.25)
+                        : const Color(0xFFE2E8F0),
+                width: 0.8,
+              ),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.subdirectory_arrow_right_rounded,
+                  size: 16,
+                  color: Color(0xFF64748B),
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        cleanName,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color:
+                              isCancelled
+                                  ? Colors.grey[500]
+                                  : const Color(0xFF334155),
+                          decoration:
+                              isCancelled ? TextDecoration.lineThrough : null,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      if (item.specialNotes != null &&
+                          item.specialNotes!.trim().isNotEmpty)
+                        Text(
+                          'Note: ${item.specialNotes!.trim()}',
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            color: Color(0xFF64748B),
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  'Qty ${item.quantity}',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: Color(0xFF64748B),
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (item.price > 0) ...[
+                  const SizedBox(width: 8),
+                  Text(
+                    (item.price * item.quantity).toCurrency(),
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color:
+                          isCancelled ? Colors.grey[500] : AppColors.textPrimary,
+                      decoration:
+                          isCancelled ? TextDecoration.lineThrough : null,
+                    ),
+                  ),
+                ],
+                if (canEditLine) ...[
+                  const SizedBox(width: 6),
+                  const Icon(
+                    Icons.edit_outlined,
+                    size: 14,
+                    color: Color(0xFF64748B),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   // ✅ Pending KOT Item Card (Editable) - Compact POS Layout
@@ -119,7 +231,7 @@ class CartItemCard extends StatelessWidget {
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      (item.price * item.quantity).toCurrency(),
+                      (item.unitPriceWithAddOns * item.quantity).toCurrency(),
                       style: const TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w800,
@@ -128,6 +240,31 @@ class CartItemCard extends StatelessWidget {
                     ),
                   ],
                 ),
+
+                if (item.addOns.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  ...item.addOns.map(
+                    (opt) {
+                      final qtySuffix =
+                          item.quantity > 1 ? ' × ${item.quantity}' : '';
+                      final priceText =
+                          opt.price > 0
+                              ? ' (${opt.price.toCurrency()}$qtySuffix)'
+                              : qtySuffix;
+                      return Padding(
+                        padding: const EdgeInsets.only(left: 10, top: 2),
+                        child: Text(
+                          '+ ${opt.optionName}$priceText',
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: Color(0xFF475569),
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ],
 
                 const SizedBox(height: 5),
 
@@ -138,7 +275,7 @@ class CartItemCard extends StatelessWidget {
                   children: [
                     // Unit rate & UOM
                     Text(
-                      '${item.price.toCurrency()}${item.uom != null && item.uom!.isNotEmpty ? ' / ${item.uom}' : ''}',
+                      '${item.unitPriceWithAddOns.toCurrency()}${item.uom != null && item.uom!.isNotEmpty ? ' / ${item.uom}' : ''}',
                       style: const TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
@@ -169,10 +306,10 @@ class CartItemCard extends StatelessWidget {
                                     final shouldRemove =
                                         await _showRemoveConfirmDialog(context);
                                     if (shouldRemove) {
-                                      cartProvider.removeItem(item.id);
+                                      cartProvider.removeCartItem(item);
                                     }
                                   } else {
-                                    cartProvider.removeItem(item.id);
+                                    cartProvider.removeCartItem(item);
                                   }
                                 },
                                 borderRadius: const BorderRadius.horizontal(
@@ -206,19 +343,7 @@ class CartItemCard extends StatelessWidget {
                               InkWell(
                                 onTap: () async {
                                   await HapticHelper.triggerFeedback();
-                                  cartProvider.addItem(
-                                    item.id,
-                                    item.name,
-                                    item.price,
-                                    item.tableId,
-                                    item.tableName,
-                                    imageUrl: item.imageUrl,
-                                    specialNotes: item.specialNotes,
-                                    categoryId: item.categoryId,
-                                    categoryName: item.categoryName,
-                                    uom: item.uom,
-                                    discountPercentage: item.discountPercentage,
-                                  );
+                                  cartProvider.incrementCartItem(item);
                                 },
                                 borderRadius: const BorderRadius.horizontal(
                                   right: Radius.circular(6),
@@ -269,7 +394,7 @@ class CartItemCard extends StatelessWidget {
                               final shouldDelete =
                                   await _showDeleteAllConfirmDialog(context);
                               if (shouldDelete) {
-                                cartProvider.deleteAllOfItem(item.id);
+                                cartProvider.deleteCartItem(item);
                               }
                             },
                             borderRadius: BorderRadius.circular(6),
@@ -365,12 +490,21 @@ class CartItemCard extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        item.name,
-                        style: const TextStyle(
+                        item.isCancelled
+                            ? '${item.name} (Cancelled)'
+                            : item.name,
+                        style: TextStyle(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w700,
-                          color: Color(0xFF1E1B4B),
+                          color:
+                              item.isCancelled
+                                  ? Colors.grey[500]
+                                  : const Color(0xFF1E1B4B),
                           letterSpacing: -0.2,
+                          decoration:
+                              item.isCancelled
+                                  ? TextDecoration.lineThrough
+                                  : null,
                         ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
@@ -378,11 +512,15 @@ class CartItemCard extends StatelessWidget {
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      (item.price * item.quantity).toCurrency(),
-                      style: const TextStyle(
+                      (item.unitPriceWithAddOns * item.quantity).toCurrency(),
+                      style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w800,
-                        color: accentColor,
+                        color: item.isCancelled ? Colors.grey[500] : accentColor,
+                        decoration:
+                            item.isCancelled
+                                ? TextDecoration.lineThrough
+                                : null,
                       ),
                     ),
                   ],
@@ -397,11 +535,15 @@ class CartItemCard extends StatelessWidget {
                   children: [
                     // Unit rate
                     Text(
-                      '${item.price.toCurrency()}${item.uom != null && item.uom!.isNotEmpty ? ' / ${item.uom}' : ''}',
-                      style: const TextStyle(
+                      '${item.unitPriceWithAddOns.toCurrency()}${item.uom != null && item.uom!.isNotEmpty ? ' / ${item.uom}' : ''}',
+                      style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        color: Color(0xFF64748B),
+                        color: const Color(0xFF64748B),
+                        decoration:
+                            item.isCancelled
+                                ? TextDecoration.lineThrough
+                                : null,
                       ),
                     ),
 

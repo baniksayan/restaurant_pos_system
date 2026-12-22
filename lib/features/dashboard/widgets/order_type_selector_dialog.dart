@@ -5,8 +5,15 @@ import 'package:restaurant_pos_system/shared/widgets/dialogs/app_glass_dialog.da
 
 class OrderTypeSelectorDialog extends StatelessWidget {
   final Function(OrderType) onOrderTypeSelected;
+  final List<OrderChannelTypeData>? channelTypes;
+  final Function(OrderChannelTypeData)? onChannelSelected;
 
-  const OrderTypeSelectorDialog({super.key, required this.onOrderTypeSelected});
+  const OrderTypeSelectorDialog({
+    super.key,
+    required this.onOrderTypeSelected,
+    this.channelTypes,
+    this.onChannelSelected,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -82,15 +89,7 @@ class OrderTypeSelectorDialog extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
             child: Column(
-              children: [
-                ...orderTypes.map(
-                  (orderType) => _buildOrderTypeCard(
-                    context,
-                    orderType,
-                    () => onOrderTypeSelected(orderType),
-                  ),
-                ),
-              ],
+              children: _buildChannelCards(context, orderTypes),
             ),
           ),
         ],
@@ -98,28 +97,112 @@ class OrderTypeSelectorDialog extends StatelessWidget {
     );
   }
 
-  Widget _buildOrderTypeCard(
+  List<Widget> _buildChannelCards(
     BuildContext context,
-    OrderType orderType,
-    VoidCallback onTap,
+    List<OrderType> fallbackTypes,
   ) {
-    String subtitle;
-    IconData iconData;
+    final dynamicChannels =
+        (channelTypes ?? [])
+            .where((c) => (c.orderChannelType ?? '').trim().isNotEmpty)
+            .toList();
 
+    if (dynamicChannels.isEmpty) {
+      return fallbackTypes
+          .map(
+            (orderType) => _buildOrderTypeCard(
+              context,
+              title: orderType.displayName,
+              subtitle: _subtitleForOrderType(orderType),
+              iconData: _iconForOrderType(orderType),
+              onTap: () => onOrderTypeSelected(orderType),
+            ),
+          )
+          .toList();
+    }
+
+    return dynamicChannels.map((channel) {
+      final rawType = channel.orderChannelType!.trim();
+      final lower = rawType.toLowerCase();
+      final mappedOrderType = _mapChannelToOrderType(lower);
+      final title =
+          (channel.typeName != null && channel.typeName!.trim().isNotEmpty)
+              ? channel.typeName!.trim()
+              : (mappedOrderType?.displayName ?? rawType);
+      return _buildOrderTypeCard(
+        context,
+        title: title,
+        subtitle:
+            mappedOrderType != null
+                ? _subtitleForOrderType(mappedOrderType)
+                : (lower.contains('deliver')
+                    ? 'Delivery dispatch order'
+                    : '$title channel order'),
+        iconData:
+            mappedOrderType != null
+                ? _iconForOrderType(mappedOrderType)
+                : (lower.contains('deliver')
+                    ? Icons.delivery_dining_rounded
+                    : Icons.receipt_long_rounded),
+        onTap: () {
+          if (mappedOrderType != null) {
+            onOrderTypeSelected(mappedOrderType);
+          } else if (onChannelSelected != null) {
+            onChannelSelected!(channel);
+          } else {
+            onOrderTypeSelected(OrderType.takeaway);
+          }
+        },
+      );
+    }).toList();
+  }
+
+  OrderType? _mapChannelToOrderType(String lowerChannelType) {
+    switch (lowerChannelType) {
+      case 'table':
+      case 'dinein':
+      case 'dine-in':
+        return OrderType.dineIn;
+      case 'phone':
+      case 'phoneorder':
+      case 'phone order':
+        return OrderType.phoneOrder;
+      case 'takeaway':
+      case 'take away':
+        return OrderType.takeaway;
+      default:
+        return null;
+    }
+  }
+
+  String _subtitleForOrderType(OrderType orderType) {
     switch (orderType) {
       case OrderType.dineIn:
-        subtitle = 'Select table & place order';
-        iconData = Icons.table_restaurant_rounded;
-        break;
+        return 'Select table & place order';
       case OrderType.phoneOrder:
-        subtitle = 'Customer call-in order';
-        iconData = Icons.phone_in_talk_rounded;
-        break;
+        return 'Customer call-in order';
       case OrderType.takeaway:
-        subtitle = 'Pick-up & counter order';
-        iconData = Icons.shopping_bag_rounded;
-        break;
+        return 'Pick-up & counter order';
     }
+  }
+
+  IconData _iconForOrderType(OrderType orderType) {
+    switch (orderType) {
+      case OrderType.dineIn:
+        return Icons.table_restaurant_rounded;
+      case OrderType.phoneOrder:
+        return Icons.phone_in_talk_rounded;
+      case OrderType.takeaway:
+        return Icons.shopping_bag_rounded;
+    }
+  }
+
+  Widget _buildOrderTypeCard(
+    BuildContext context, {
+    required String title,
+    required String subtitle,
+    required IconData iconData,
+    required VoidCallback onTap,
+  }) {
 
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
@@ -165,7 +248,7 @@ class OrderTypeSelectorDialog extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        orderType.displayName,
+                        title,
                         style: const TextStyle(
                           fontSize: 14.5,
                           fontWeight: FontWeight.w700,
