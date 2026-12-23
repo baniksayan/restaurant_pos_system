@@ -6,6 +6,8 @@ import 'package:restaurant_pos_system/core/utils/no_emoji_formatter.dart';
 import 'package:restaurant_pos_system/data/models/menu_api_res_model.dart';
 import 'package:restaurant_pos_system/data/remote/api_service.dart';
 import 'package:restaurant_pos_system/features/order_taking/providers/animated_cart_provider.dart';
+import 'package:restaurant_pos_system/shared/widgets/badges/veg_non_veg_indicator.dart';
+import 'package:restaurant_pos_system/shared/widgets/layout/skeleton_loader.dart';
 
 class ItemOptionsResult {
   final String itemId;
@@ -164,9 +166,24 @@ class _ItemOptionsDialogState extends State<ItemOptionsDialog> {
 
     final servings =
         res.servings.isNotEmpty ? res.servings : widget.menuItem.servings;
+    final initialSelections = <int, List<PosItemAddOnOption>>{};
+    for (final group in res.groups) {
+      if (group.minSelect == 1 &&
+          group.maxSelect == 1 &&
+          group.options.isNotEmpty) {
+        final defaultOption = group.options.firstWhere(
+          (o) => o.price == 0,
+          orElse: () => group.options.first,
+        );
+        initialSelections[group.groupId] = [defaultOption];
+      }
+    }
     setState(() {
       _optionsResponse = res;
       _selectedServing = servings.isNotEmpty ? servings.first : null;
+      _selectedByGroup
+        ..clear()
+        ..addAll(initialSelections);
       _isLoading = false;
     });
   }
@@ -269,14 +286,6 @@ class _ItemOptionsDialogState extends State<ItemOptionsDialog> {
 
   double get _estimatedTotal => (_unitBasePrice + _addOnsUnitTotal) * _quantity;
 
-  int get _selectedAddOnCount {
-    int total = 0;
-    for (final list in _selectedByGroup.values) {
-      total += list.length;
-    }
-    return total;
-  }
-
   List<String> get _selectionSummaryTokens {
     final tokens = <String>[];
     if (_showServingSection && _selectedServing != null) {
@@ -289,13 +298,6 @@ class _ItemOptionsDialogState extends State<ItemOptionsDialog> {
       }
     }
     return tokens;
-  }
-
-  void _clearAddOns() {
-    HapticFeedback.selectionClick();
-    setState(() {
-      _selectedByGroup.clear();
-    });
   }
 
   void _scrollToGroup(int groupId) {
@@ -464,11 +466,6 @@ class _ItemOptionsDialogState extends State<ItemOptionsDialog> {
     final imageUrl =
         widget.menuItem.imageThumbUrl ?? widget.menuItem.imageUrl ?? '';
     final description = (widget.menuItem.description ?? '').trim();
-    final baseOriginalPrice = item.productPrice ?? widget.menuItem.productPrice;
-    final hasBaseOffer =
-        baseOriginalPrice != null &&
-        baseOriginalPrice > _unitBasePrice &&
-        _unitBasePrice > 0;
 
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 14, 14, 14),
@@ -489,7 +486,7 @@ class _ItemOptionsDialogState extends State<ItemOptionsDialog> {
               children: [
                 Row(
                   children: [
-                    _buildVegMark(item.pureVeg ?? false),
+                    VegNonVegIndicator(isVeg: item.pureVeg ?? false, size: 16),
                     const SizedBox(width: 6),
                     if (_groups.isNotEmpty || _servings.length > 1)
                       Container(
@@ -522,32 +519,8 @@ class _ItemOptionsDialogState extends State<ItemOptionsDialog> {
                     letterSpacing: -0.2,
                   ),
                 ),
-                const SizedBox(height: 3),
-                if (_isItemAvailable)
-                  Row(
-                    children: [
-                      Text(
-                        _unitBasePrice.toCurrency(),
-                        style: const TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w700,
-                          color: _inkPrimary,
-                        ),
-                      ),
-                      if (hasBaseOffer) ...[
-                        const SizedBox(width: 6),
-                        Text(
-                          baseOriginalPrice.toCurrency(),
-                          style: TextStyle(
-                            fontSize: 12,
-                            decoration: TextDecoration.lineThrough,
-                            color: Colors.grey[500],
-                          ),
-                        ),
-                      ],
-                    ],
-                  )
-                else
+                if (!_isItemAvailable) ...[
+                  const SizedBox(height: 3),
                   const Text(
                     'Currently unavailable at this outlet',
                     style: TextStyle(
@@ -556,6 +529,7 @@ class _ItemOptionsDialogState extends State<ItemOptionsDialog> {
                       fontWeight: FontWeight.w700,
                     ),
                   ),
+                ],
                 if (description.isNotEmpty) ...[
                   const SizedBox(height: 4),
                   Text(
@@ -626,10 +600,7 @@ class _ItemOptionsDialogState extends State<ItemOptionsDialog> {
 
   Widget _buildBodyContent() {
     if (_isLoading) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 48),
-        child: Center(child: CircularProgressIndicator()),
-      );
+      return _buildLoadingSkeleton();
     }
 
     if (_error != null) {
@@ -678,6 +649,140 @@ class _ItemOptionsDialogState extends State<ItemOptionsDialog> {
             const SizedBox(height: 12),
           ],
           _buildCookingRequestCard(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLoadingSkeleton() {
+    return SingleChildScrollView(
+      physics: const NeverScrollableScrollPhysics(),
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _buildSkeletonGroupCard(rowCount: 3, isRadio: true),
+          const SizedBox(height: 12),
+          _buildSkeletonGroupCard(rowCount: 3, isRadio: false),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: _cardBorder),
+            ),
+            child: const Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SkeletonLoader.rectangular(width: 190, height: 14),
+                SizedBox(height: 12),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    SkeletonLoader.rectangular(
+                      width: 82,
+                      height: 28,
+                      borderRadius: BorderRadius.all(Radius.circular(16)),
+                    ),
+                    SkeletonLoader.rectangular(
+                      width: 72,
+                      height: 28,
+                      borderRadius: BorderRadius.all(Radius.circular(16)),
+                    ),
+                    SkeletonLoader.rectangular(
+                      width: 90,
+                      height: 28,
+                      borderRadius: BorderRadius.all(Radius.circular(16)),
+                    ),
+                  ],
+                ),
+                SizedBox(height: 12),
+                SkeletonLoader.rectangular(
+                  width: double.infinity,
+                  height: 44,
+                  borderRadius: BorderRadius.all(Radius.circular(12)),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSkeletonGroupCard({
+    required int rowCount,
+    required bool isRadio,
+  }) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: _cardBorder),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(14, 14, 14, 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SkeletonLoader.rectangular(width: 140, height: 15),
+                      SizedBox(height: 6),
+                      SkeletonLoader.rectangular(width: 110, height: 11),
+                    ],
+                  ),
+                ),
+                SkeletonLoader.rectangular(
+                  width: 62,
+                  height: 22,
+                  borderRadius: BorderRadius.all(Radius.circular(8)),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1, thickness: 1, color: Color(0xFFF1F3F5)),
+          for (int i = 0; i < rowCount; i++) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: SkeletonLoader.rectangular(
+                        width: i == 1 ? 130 : (i == 2 ? 110 : 155),
+                        height: 13.5,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  const SkeletonLoader.rectangular(width: 48, height: 13.5),
+                  const SizedBox(width: 10),
+                  isRadio
+                      ? const SkeletonLoader.circular(size: 20)
+                      : const SkeletonLoader.rectangular(
+                        width: 20,
+                        height: 20,
+                        borderRadius: BorderRadius.all(Radius.circular(5)),
+                      ),
+                ],
+              ),
+            ),
+            if (i < rowCount - 1)
+              const Divider(
+                height: 1,
+                indent: 14,
+                endIndent: 14,
+                color: Color(0xFFF1F3F5),
+              ),
+          ],
         ],
       ),
     );
@@ -791,18 +896,14 @@ class _ItemOptionsDialogState extends State<ItemOptionsDialog> {
     return _buildSectionCard(
       title: 'Choice of Portion',
       subtitle: 'Required • Select any 1',
-      badge: _buildStatusPill(
-        label: _selectedServing != null ? 'Selected' : 'Required',
-        icon: _selectedServing != null ? Icons.check_circle_rounded : null,
-        bgColor:
-            _selectedServing != null
-                ? AppColors.success.withValues(alpha: 0.12)
-                : AppColors.warning.withValues(alpha: 0.14),
-        fgColor:
-            _selectedServing != null
-                ? const Color(0xFF047857)
-                : const Color(0xFFB45309),
-      ),
+      badge:
+          _selectedServing != null
+              ? null
+              : _buildStatusPill(
+                label: 'Required',
+                bgColor: AppColors.warning.withValues(alpha: 0.14),
+                fgColor: const Color(0xFFB45309),
+              ),
       child: Column(
         children: [
           for (int i = 0; i < _servings.length; i++) ...[
@@ -935,12 +1036,7 @@ class _ItemOptionsDialogState extends State<ItemOptionsDialog> {
         fgColor: const Color(0xFFB45309),
       );
     } else if (group.minSelect > 0) {
-      badge = _buildStatusPill(
-        label: 'Done',
-        icon: Icons.check_circle_rounded,
-        bgColor: AppColors.success.withValues(alpha: 0.12),
-        fgColor: const Color(0xFF047857),
-      );
+      badge = null;
     } else if (pickedCount > 0) {
       badge = _buildStatusPill(
         label:
@@ -993,10 +1089,7 @@ class _ItemOptionsDialogState extends State<ItemOptionsDialog> {
         group.maxSelect! > 1 &&
         pickedCount >= group.maxSelect!;
 
-    final cleanName =
-        opt.optionName.trim().startsWith('+')
-            ? opt.optionName.trim()
-            : '+ ${opt.optionName.trim()}';
+    final cleanName = opt.optionName.trim().replaceFirst(RegExp(r'^\+\s*'), '');
     final priceText = opt.price > 0 ? opt.price.toCurrency() : '';
 
     return InkWell(
@@ -1219,37 +1312,15 @@ class _ItemOptionsDialogState extends State<ItemOptionsDialog> {
             ),
             const SizedBox(height: 8),
           ] else if (summaryTokens.isNotEmpty) ...[
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    summaryTokens.join(' • '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w500,
-                      color: _inkSecondary,
-                    ),
-                  ),
-                ),
-                if (_selectedAddOnCount > 0)
-                  InkWell(
-                    onTap: _clearAddOns,
-                    borderRadius: BorderRadius.circular(6),
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                      child: Text(
-                        'Clear',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.primary,
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
+            Text(
+              summaryTokens.join(' • '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: _inkSecondary,
+              ),
             ),
             const SizedBox(height: 8),
           ],
@@ -1349,25 +1420,6 @@ class _ItemOptionsDialogState extends State<ItemOptionsDialog> {
                     : null,
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildVegMark(bool isVeg) {
-    final color = isVeg ? const Color(0xFF16A34A) : const Color(0xFFB45309);
-    return Container(
-      width: 16,
-      height: 16,
-      decoration: BoxDecoration(
-        border: Border.all(color: color, width: 1.5),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Center(
-        child: Container(
-          width: 7,
-          height: 7,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        ),
       ),
     );
   }

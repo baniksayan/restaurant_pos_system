@@ -3,7 +3,6 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:provider/provider.dart';
-import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/features/billing/providers/billing_provider.dart';
 import 'package:restaurant_pos_system/features/billing/providers/tax_provider.dart';
 import 'package:restaurant_pos_system/data/models/restaurant_table.dart';
@@ -31,6 +30,7 @@ import '../widgets/order_type_selector_dialog.dart';
 import 'package:restaurant_pos_system/features/payment/views/payment_view.dart';
 import '../widgets/customer_details_dialog.dart';
 import '../widgets/dialogs/customer_info_dialog.dart';
+import '../widgets/dialogs/find_running_order_dialog.dart';
 import 'package:restaurant_pos_system/features/day_end/providers/day_end_provider.dart';
 import 'package:restaurant_pos_system/features/day_end/views/day_end_view.dart';
 
@@ -461,174 +461,31 @@ class _WaiterDashboardViewState extends State<WaiterDashboardView>
       return;
     }
 
-    final controller = TextEditingController();
-    Map<String, dynamic>? foundOrder;
-    String? statusMsg;
-    bool searching = false;
-
-    await showDialog<void>(
-      context: context,
-      builder: (dialogCtx) {
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            Future<void> runSearch() async {
-              final q = controller.text.trim();
-              if (q.isEmpty) return;
-              setDialogState(() {
-                searching = true;
-                statusMsg = null;
-                foundOrder = null;
-              });
-              final res = await ApiService.getRunningTableSearch(
-                searchString: q,
-                outletId: outletId,
-              );
-              if (!ctx.mounted) return;
-              final data = res?['data'];
-              final dataMap =
-                  data is Map<String, dynamic>
-                      ? data
-                      : (data is Map ? Map<String, dynamic>.from(data) : null);
-              final foundId = (dataMap?['orderId'] ?? '').toString().trim();
-              setDialogState(() {
-                searching = false;
-                if (dataMap != null &&
-                    foundId.isNotEmpty &&
-                    !GuidHelper.isNullOrEmpty(foundId)) {
-                  foundOrder = dataMap;
-                } else {
-                  statusMsg = 'No running order found for "$q".';
-                }
-              });
-            }
-
-            return AlertDialog(
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(18),
-              ),
-              title: const Text('Find Running Order'),
-              content: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  TextField(
-                    controller: controller,
-                    textInputAction: TextInputAction.search,
-                    onSubmitted: (_) => runSearch(),
-                    decoration: InputDecoration(
-                      labelText: 'Guest name or token',
-                      hintText: 'Exact label (orderIdentifier)',
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      suffixIcon: IconButton(
-                        icon:
-                            searching
-                                ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                )
-                                : const Icon(Icons.search_rounded),
-                        onPressed: searching ? null : runSearch,
-                      ),
-                    ),
-                  ),
-                  if (statusMsg != null) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      statusMsg!,
-                      style: const TextStyle(color: AppColors.textSecondary),
-                    ),
-                  ],
-                  if (foundOrder != null) ...[
-                    const SizedBox(height: 12),
-                    Container(
-                      padding: const EdgeInsets.all(12),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF8FAFC),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFFE2E8F0)),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '${foundOrder!['channelName'] ?? 'Channel'} (${foundOrder!['channelType'] ?? ''})',
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 14,
-                            ),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Label: ${foundOrder!['orderIdentifier'] ?? ''} · Guest: ${foundOrder!['customerName'] ?? ''}',
-                            style: const TextStyle(fontSize: 12.5),
-                          ),
-                          if ((foundOrder!['waiterName'] ?? '')
-                              .toString()
-                              .trim()
-                              .isNotEmpty)
-                            Text(
-                              'Server: ${foundOrder!['waiterName']}',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: AppColors.textSecondary,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(dialogCtx).pop(),
-                  child: const Text('Close'),
-                ),
-                if (foundOrder != null)
-                  ElevatedButton(
-                    onPressed: () async {
-                      final data = foundOrder!;
-                      Navigator.of(dialogCtx).pop();
-                      final orderId = (data['orderId'] ?? '').toString();
-                      final channelId =
-                          (data['orderChannelId'] ?? '').toString();
-                      final channelName =
-                          (data['channelName'] ?? 'Order').toString();
-                      if (orderId.isEmpty || channelId.isEmpty) return;
-                      final tp = context.read<TableProvider>();
-                      final dash = context.read<DashboardProvider>();
-                      final cart = context.read<AnimatedCartProvider>();
-                      final nav = context.read<NavigationProvider>();
-                      final items = await tp.loadCartStateForOrder(orderId);
-                      if (!mounted) return;
-                      tp.setCurrentOrder(orderId);
-                      cart.importFromOrderCart(
-                        items,
-                        orderId: orderId,
-                        tableId: channelId,
-                        tableName: channelName,
-                        clearExisting: true,
-                      );
-                      nav.selectTable(
-                        channelId,
-                        channelName,
-                        dash.selectedLocation,
-                      );
-                    },
-                    child: const Text('Open Order'),
-                  ),
-              ],
-            );
-          },
+    await FindRunningOrderDialog.show(
+      context,
+      outletId: outletId,
+      onOpenOrder: (data) async {
+        final orderId = (data['orderId'] ?? '').toString();
+        final channelId = (data['orderChannelId'] ?? '').toString();
+        final channelName = (data['channelName'] ?? 'Order').toString();
+        if (orderId.isEmpty || channelId.isEmpty) return;
+        final tp = context.read<TableProvider>();
+        final dash = context.read<DashboardProvider>();
+        final cart = context.read<AnimatedCartProvider>();
+        final nav = context.read<NavigationProvider>();
+        final items = await tp.loadCartStateForOrder(orderId);
+        if (!mounted) return;
+        tp.setCurrentOrder(orderId);
+        cart.importFromOrderCart(
+          items,
+          orderId: orderId,
+          tableId: channelId,
+          tableName: channelName,
+          clearExisting: true,
         );
+        nav.selectTable(channelId, channelName, dash.selectedLocation);
       },
     );
-    controller.dispose();
   }
 
   bool _guardDayOpenForNewOrder() {

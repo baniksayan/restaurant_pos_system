@@ -1504,7 +1504,10 @@ class _GenerateBillSummaryDialogState extends State<GenerateBillSummaryDialog> {
             (sum, t) => sum + t.roundOffAmount,
           );
           final isFullyPaidAtCheckout =
-              total > 0 && stagedSettledAmount >= (total - 0.004);
+              CurrencyConstants.isAmountSettled(
+                total: total,
+                paid: stagedSettledAmount,
+              );
 
           await showDialog(
             context: context,

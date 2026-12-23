@@ -25,6 +25,7 @@ import 'package:restaurant_pos_system/data/models/pending_bill.dart';
 import 'package:restaurant_pos_system/data/models/company_info_model.dart';
 import '../../core/constants/api_constants.dart';
 import '../../core/utils/connectivity_helper.dart';
+import '../../core/utils/guid_helper.dart';
 
 enum RefreshOutcome { refreshed, unauthorized, failed }
 
@@ -2359,7 +2360,7 @@ class ApiService {
       }
 
       final response = await apiRequestHttpRawBody(
-        'Order/CreateBill',
+        ApiConstants.createBill,
         body,
         method: 'POST',
       );
@@ -2394,7 +2395,7 @@ class ApiService {
       }
 
       final response = await apiRequestHttpRawBody(
-        'Order/SavePayment',
+        ApiConstants.savePayment,
         body,
         method: 'POST',
       );
@@ -2428,19 +2429,32 @@ class ApiService {
   static Future<List<bill_details.PaymentDetail>?> getPaymentsForBill({
     required String billId,
   }) async {
+    if (!GuidHelper.isValid(billId)) {
+      return <bill_details.PaymentDetail>[];
+    }
     try {
       final response = await apiRequestHttpRawBody(
         ApiConstants.getPaymentDetailsByBillId,
         {"billId": billId},
       );
 
+      if (kDebugMode) {
+        debugPrint('getPaymentsForBill($billId) raw: $response');
+      }
+
       if (response == null) return null;
       if (response['isSuccess'] != true) return null;
 
-      final payments = response['data'];
-      if (payments is! List) return null;
+      dynamic rawPayments = response['data'];
+      if (rawPayments is Map) {
+        rawPayments =
+            rawPayments['paymentDetail'] ??
+            rawPayments['paymentDetails'] ??
+            rawPayments['payments'];
+      }
+      if (rawPayments is! List) return null;
 
-      return payments
+      return rawPayments
           .whereType<Map>()
           .map(
             (row) => bill_details.PaymentDetail.fromJson(
@@ -2555,7 +2569,10 @@ class ApiService {
         debugPrint('[API Call] Order/GetBillForReprint: $requestBody');
       }
 
-      final response = await apiRequestHttpRawBody('Order/GetBillForReprint', requestBody);
+      final response = await apiRequestHttpRawBody(
+        ApiConstants.getBillForReprint,
+        requestBody,
+      );
 
       if (response == null) return null;
 
@@ -2593,7 +2610,7 @@ class ApiService {
       final requestBody = {"billId": billId};
 
       final response = await apiRequestHttpRawBody(
-        'Order/getBillDetailByBillId',
+        ApiConstants.getBillDetailByBillId,
         requestBody,
       );
 

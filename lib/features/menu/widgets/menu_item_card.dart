@@ -6,6 +6,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 
 import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
+import 'package:restaurant_pos_system/shared/widgets/badges/veg_non_veg_indicator.dart';
 
 class MenuItemCard extends StatefulWidget {
   final String id;
@@ -876,87 +877,13 @@ class _MenuItemCardState extends State<MenuItemCard>
     return Positioned(
       top: 8,
       left: 8,
-      child: Container(
-        width: 18,
-        height: 18,
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(3),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.1),
-              blurRadius: 3,
-              offset: const Offset(0, 1),
-            ),
-          ],
-        ),
-        child: Stack(
-          children: [
-            Container(
-              width: 18,
-              height: 18,
-              decoration: BoxDecoration(
-                border: Border.all(
-                  color:
-                      widget.isVeg
-                          ? const Color(0xFF4CAF50)
-                          : const Color(0xFF8D6E63),
-                  width: 1.5,
-                ),
-                borderRadius: BorderRadius.circular(2),
-              ),
-            ),
-            Center(
-              child:
-                  widget.isVeg
-                      ? Container(
-                        width: 8,
-                        height: 8,
-                        decoration: const BoxDecoration(
-                          color: Color(0xFF4CAF50),
-                          shape: BoxShape.circle,
-                        ),
-                      )
-                      : SizedBox(
-                        width: 8,
-                        height: 8,
-                        child: CustomPaint(
-                          painter: TrianglePainter(
-                            color: const Color(0xFF8D6E63),
-                          ),
-                        ),
-                      ),
-            ),
-          ],
-        ),
+      child: VegNonVegIndicator(
+        isVeg: widget.isVeg,
+        size: 18,
+        showShadow: true,
       ),
     );
   }
-}
-
-class TrianglePainter extends CustomPainter {
-  final Color color;
-
-  TrianglePainter({required this.color});
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint =
-        Paint()
-          ..color = color
-          ..style = PaintingStyle.fill;
-
-    final path = Path();
-    path.moveTo(size.width * 0.5, 0);
-    path.lineTo(0, size.height);
-    path.lineTo(size.width, size.height);
-    path.close();
-
-    canvas.drawPath(path, paint);
-  }
-
-  @override
-  bool shouldRepaint(CustomPainter oldDelegate) => false;
 }
 
 class _SubtleTappingBadge extends StatefulWidget {

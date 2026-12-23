@@ -63,14 +63,23 @@ class BillSuccessDialog extends StatelessWidget {
 
   double get effectiveSettledAmount => effectivePaidAmount + roundOffAmount;
 
-  double get remainingDue =>
-      (total - effectiveSettledAmount) > 0.004
-          ? (total - effectiveSettledAmount)
-          : 0.0;
+  double get remainingDue {
+    if (CurrencyConstants.isAmountSettled(
+      total: total,
+      paid: effectiveSettledAmount,
+    )) {
+      return 0.0;
+    }
+    final diff = total - effectiveSettledAmount;
+    return diff > 0.004 ? diff : 0.0;
+  }
 
   bool get isFullyPaid =>
       paidAtCheckout ||
-      (total > 0 ? (effectiveSettledAmount >= total - 0.004) : false);
+      CurrencyConstants.isAmountSettled(
+        total: total,
+        paid: effectiveSettledAmount,
+      );
 
   bool get isPartiallyPaid => effectivePaidAmount > 0.004 && !isFullyPaid;
 
@@ -1629,7 +1638,9 @@ class BillSuccessDialog extends StatelessWidget {
         listen: false,
       );
 
-      final billIdToSave = billingProvider.getBillIdForOrder(orderId) ?? '';
+      final billIdToSave = GuidHelper.isValid(billId)
+          ? billId!
+          : (billingProvider.getBillIdForOrder(orderId) ?? '');
       if (orderId != null && orderId!.isNotEmpty) {
         if (GuidHelper.isValid(billIdToSave)) {
           tableProvider.storeBillId(orderId!, billIdToSave);
@@ -1644,8 +1655,8 @@ class BillSuccessDialog extends StatelessWidget {
       if (isRealTable) {
         // TABLE MUST REMAIN IN BILL GENERATED STATUS! NEVER AVAILABLE!
         tableProvider.updateTableStatus(tableId!, 'billGenerated');
-        await tableProvider.refreshTables();
       }
+      await tableProvider.refreshTables();
     } catch (e) {
       debugPrint('BillSuccessDialog - Error on finishPartiallyPaid: $e');
     }

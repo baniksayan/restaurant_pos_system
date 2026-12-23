@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -8,6 +9,8 @@ import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
 import 'package:restaurant_pos_system/core/utils/date_time_formatter.dart';
 import 'package:restaurant_pos_system/core/utils/guid_helper.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
+import 'package:restaurant_pos_system/data/models/bill_details_response.dart';
+import 'package:restaurant_pos_system/data/models/pending_bill.dart';
 import 'package:restaurant_pos_system/data/models/restaurant_table.dart';
 import 'package:restaurant_pos_system/data/remote/api_service.dart';
 import 'package:restaurant_pos_system/features/day_end/providers/day_end_provider.dart';
@@ -214,8 +217,30 @@ class _MultiOrderManagementDialogState
         orElse: () => widget.table,
       );
 
+      Future<List<PendingBill>>? reprintBillsFuture;
+      Future<List<PendingBill>> loadReprintBillsOnce() {
+        return reprintBillsFuture ??= () async {
+          if (tableProvider.outletId <= 0) return const <PendingBill>[];
+          try {
+            final now = DateTime.now();
+            return (await ApiService.getBillsForReprint(
+                  outletId: tableProvider.outletId,
+                  from: now.subtract(const Duration(days: 30)),
+                  to: now.add(const Duration(days: 1)),
+                )) ??
+                const <PendingBill>[];
+          } catch (e) {
+            if (kDebugMode) {
+              debugPrint('[MultiOrderDialog] getBillsForReprint fallback error: $e');
+            }
+            return const <PendingBill>[];
+          }
+        }();
+      }
+
       final results = await Future.wait(
         currentTable.activeOrders.map((order) async {
+          final prevInfo = _dynamicDataMap[order.orderId];
           try {
             // 1. Fetch live order details from API
             final orderDetails = await ApiService.getOrderDetailById(
@@ -226,9 +251,12 @@ class _MultiOrderManagementDialogState
             String customerName =
                 HiveService.getCustomerName(order.orderId) ?? 'Guest';
             int itemCount = 0;
+            int dishCount = 0;
             double itemsSum = 0.0;
             String? resolvedBillId =
-                order.billId ?? HiveService.getOrderBillId(order.orderId);
+                GuidHelper.orNull(order.billId) ??
+                GuidHelper.orNull(tableProvider.getBillId(order.orderId)) ??
+                GuidHelper.orNull(HiveService.getOrderBillId(order.orderId));
             String? resolvedBillNumber;
             DateTime? resolvedCreatedAt =
                 order.createdAt ??
@@ -252,9 +280,10 @@ class _MultiOrderManagementDialogState
 
               if (GuidHelper.isValid(headData.billId)) {
                 resolvedBillId = headData.billId;
+                tableProvider.storeBillId(order.orderId, resolvedBillId!);
                 await HiveService.saveOrderBillId(
                   order.orderId,
-                  resolvedBillId!,
+                  resolvedBillId,
                 );
               }
               if (headData.generatedBillNo != null &&
@@ -273,21 +302,25 @@ class _MultiOrderManagementDialogState
               }
 
               final orderDetailList = headData.orderDetailList ?? [];
-              totalItemsInList = orderDetailList.length;
-
               for (final line in orderDetailList) {
+                if (line.isCancelled) continue;
+                totalItemsInList++;
                 resolvedCreatedAt ??= DateTimeFormatter.parseDateTime(
                   line.createdOn,
                 );
                 final qty = line.productQty ?? 1;
                 itemCount += qty;
+                if (!line.isAddOnLine) {
+                  dishCount += qty;
+                }
 
                 final price =
                     line.totPrice?.toDouble() ??
                     ((line.itemPrice?.toDouble() ?? 0.0) * qty);
                 itemsSum += price;
 
-                if (line.productName != null &&
+                if (!line.isAddOnLine &&
+                    line.productName != null &&
                     line.productName!.isNotEmpty &&
                     topItems.length < 3) {
                   topItems.add('${qty}x ${line.productName}');
@@ -313,6 +346,9 @@ class _MultiOrderManagementDialogState
                 } else if (line.kotNo != null && line.kotNo!.isNotEmpty) {
                   kotCount++;
                 }
+              }
+              if (dishCount > 0) {
+                itemCount = dishCount;
               }
             }
 
@@ -351,58 +387,151 @@ class _MultiOrderManagementDialogState
             }
 
             // 3. Resolve live bill details and payments
-            double billTotal = itemsSum;
+            double billTotal = itemsSum > 0.004
+                ? itemsSum
+                : (prevInfo?.totalAmount ?? 0.0);
             double paidAmount = 0.0;
+            double? apiPaid;
+            double? billDetailPaid;
+            BillDetailsResponse? billResp;
+            PendingBill? matchedReprintBill;
 
-            if (resolvedBillId != null && resolvedBillId.isNotEmpty) {
-              final paid = await ApiService.getPaidAmountForBill(
-                billId: resolvedBillId,
-              );
-              if (paid != null && paid > 0) {
-                paidAmount = paid;
+            // Backfill billId from GetBillForReprint when order/Hive don't have one
+            if (!GuidHelper.isValid(resolvedBillId) && isActuallyBilled) {
+              final reprintBills = await loadReprintBillsOnce();
+              final orderNoNorm = order.generatedOrderNo.trim().toLowerCase();
+              final billNoNorm = (resolvedBillNumber ?? '').trim().toLowerCase();
+              for (final rb in reprintBills) {
+                if ((orderNoNorm.isNotEmpty &&
+                        rb.orderNo.trim().toLowerCase() == orderNoNorm) ||
+                    (billNoNorm.isNotEmpty &&
+                        rb.billNo.trim().toLowerCase() == billNoNorm)) {
+                  matchedReprintBill = rb;
+                  if (GuidHelper.isValid(rb.billId)) {
+                    resolvedBillId = rb.billId;
+                    tableProvider.storeBillId(order.orderId, resolvedBillId);
+                    await HiveService.saveOrderBillId(
+                      order.orderId,
+                      resolvedBillId,
+                    );
+                  }
+                  if ((resolvedBillNumber == null ||
+                          resolvedBillNumber.trim().isEmpty) &&
+                      rb.billNo.trim().isNotEmpty) {
+                    resolvedBillNumber = rb.billNo.trim();
+                  }
+                  break;
+                }
               }
+            }
 
-              final billResp = await ApiService.getBillDetailByBillId(
-                billId: resolvedBillId,
-              );
+            if (GuidHelper.isValid(resolvedBillId)) {
+              final fetched = await Future.wait<dynamic>([
+                ApiService.getPaidAmountForBill(billId: resolvedBillId!),
+                ApiService.getBillDetailByBillId(billId: resolvedBillId),
+              ]);
+              apiPaid = fetched[0] as double?;
+              billResp = fetched[1] as BillDetailsResponse?;
+
               if (billResp != null &&
                   billResp.isSuccess &&
                   billResp.data != null) {
-                final amt = billResp.data!.billHeadDt.effectivePayableAmount;
-                if (amt > 0) {
+                final data = billResp.data!;
+                final amt = data.billHeadDt.effectivePayableAmount;
+                if (amt > 0.004) {
                   billTotal = amt;
                 }
-                if (paidAmount <= 0.004 && billResp.data!.totalPaidAmount > 0) {
-                  paidAmount = billResp.data!.totalPaidAmount;
-                }
-                final cust = billResp.data!.billHeadDt.customerName.trim();
+                billDetailPaid = data.totalPaidAmount;
+                final cust = data.billHeadDt.customerName.trim();
                 if (cust.isNotEmpty &&
                     cust.toLowerCase() != 'walk-in customer') {
                   customerName = cust;
                 }
-                if (billResp.data!.billHeadDt.billNo.trim().isNotEmpty) {
-                  resolvedBillNumber = billResp.data!.billHeadDt.billNo.trim();
+                if (data.billHeadDt.billNo.trim().isNotEmpty) {
+                  resolvedBillNumber = data.billHeadDt.billNo.trim();
                 }
-                if (billResp.data!.isPaidInFull) {
+                if (data.isPaidInFull) {
                   isActuallyPaid = true;
                 }
               }
+            }
+
+            // If still missing payment info on a billed order, check reprint list
+            if (isActuallyBilled &&
+                matchedReprintBill == null &&
+                (apiPaid == null || apiPaid <= 0.004) &&
+                (billDetailPaid == null || billDetailPaid <= 0.004)) {
+              final reprintBills = await loadReprintBillsOnce();
+              final billIdNorm = (resolvedBillId ?? '').trim().toLowerCase();
+              final orderNoNorm = order.generatedOrderNo.trim().toLowerCase();
+              final billNoNorm = (resolvedBillNumber ?? '').trim().toLowerCase();
+              for (final rb in reprintBills) {
+                if ((billIdNorm.isNotEmpty &&
+                        GuidHelper.areEqual(rb.billId, billIdNorm)) ||
+                    (orderNoNorm.isNotEmpty &&
+                        rb.orderNo.trim().toLowerCase() == orderNoNorm) ||
+                    (billNoNorm.isNotEmpty &&
+                        rb.billNo.trim().toLowerCase() == billNoNorm)) {
+                  matchedReprintBill = rb;
+                  if (billTotal <= 0.004 && rb.amount > 0.004) {
+                    billTotal = rb.amount;
+                  }
+                  break;
+                }
+              }
+            }
+
+            if (apiPaid != null && apiPaid > 0.004) {
+              paidAmount = apiPaid;
+            } else if (billDetailPaid != null && billDetailPaid > 0.004) {
+              paidAmount = billDetailPaid;
+            } else if (matchedReprintBill != null &&
+                matchedReprintBill.effectivePaidAmount > 0.004) {
+              paidAmount = matchedReprintBill.effectivePaidAmount;
+            } else if (apiPaid == null &&
+                prevInfo != null &&
+                prevInfo.paidAmount > 0.004) {
+              // Transient API failure during live sync: keep previously known paid amount
+              paidAmount = prevInfo.paidAmount;
             }
 
             // 4. Resolve exact payment status directly from backend data
             OrderPaymentStatus paymentStatus;
             if (isActuallyPaid ||
                 HiveService.isOrderSettled(order.orderId) ||
-                (billTotal > 0.004 && paidAmount >= (billTotal - 0.004))) {
+                CurrencyConstants.isAmountSettled(
+                  total: billTotal,
+                  paid: paidAmount,
+                ) ||
+                (matchedReprintBill?.isFullyPaid == true)) {
               paymentStatus = OrderPaymentStatus.paidInFull;
-            } else if (paidAmount > 0.004) {
+            } else if (paidAmount > 0.004 ||
+                (matchedReprintBill?.isPartiallyPaid == true) ||
+                (apiPaid == null &&
+                    billResp == null &&
+                    prevInfo?.isPartiallyPaid == true)) {
               paymentStatus = OrderPaymentStatus.partiallyPaid;
             } else {
               paymentStatus = OrderPaymentStatus.pending;
             }
 
+            if (kDebugMode && isActuallyBilled) {
+              debugPrint(
+                '[MultiOrderDialog] order=${order.generatedOrderNo} '
+                'billId=$resolvedBillId billNo=$resolvedBillNumber '
+                'total=$billTotal apiPaid=$apiPaid '
+                'billDetailPaid=$billDetailPaid '
+                'reprintStatus=${matchedReprintBill?.paymentStatus} '
+                'finalPaid=$paidAmount status=$paymentStatus',
+              );
+            }
+
             final balanceAmount =
-                (billTotal - paidAmount) > 0 ? (billTotal - paidAmount) : 0.0;
+                paymentStatus == OrderPaymentStatus.paidInFull
+                    ? 0.0
+                    : ((billTotal - paidAmount) > 0
+                        ? (billTotal - paidAmount)
+                        : 0.0);
 
             return MapEntry(
               order.orderId,
@@ -1413,8 +1542,15 @@ class _MultiOrderManagementDialogState
     final bool isSettledInHive = HiveService.isOrderSettled(order.orderId);
     final bool isPaidInFull = (dynamicInfo?.isPaidInFull ?? false) ||
         isSettledInHive ||
-        (isBilled && totalAmount > 0.004 && paidAmount >= (totalAmount - 0.004));
-    final bool isPartiallyPaid = isBilled && !isPaidInFull && paidAmount > 0.004;
+        (isBilled &&
+            CurrencyConstants.isAmountSettled(
+              total: totalAmount,
+              paid: paidAmount,
+            ));
+    final bool isPartiallyPaid =
+        isBilled &&
+        !isPaidInFull &&
+        (paidAmount > 0.004 || (dynamicInfo?.isPartiallyPaid ?? false));
     final bool isUnpaid = isBilled && !isPaidInFull && !isPartiallyPaid;
 
     // A newly created order before items/KOT is in Awaiting Order state!
@@ -1672,7 +1808,7 @@ class _MultiOrderManagementDialogState
                   _buildPaymentSummaryThreeColumns(
                     billAmount: totalAmount,
                     paidAmount: paidAmount,
-                    dueOrRemaining: isUnpaid ? totalAmount : balanceAmount,
+                    dueOrRemaining: isPaidInFull ? 0.0 : balanceAmount,
                     isUnpaid: isUnpaid,
                     isPaidInFull: isPaidInFull,
                     isDark: isDark,
@@ -2266,7 +2402,9 @@ class _MultiOrderManagementDialogState
     TableProvider tableProvider,
   ) async {
     final storedBillId =
-        dynamicInfo?.billId ?? tableProvider.getBillId(order.orderId);
+        GuidHelper.orNull(dynamicInfo?.billId) ??
+        GuidHelper.orNull(tableProvider.getBillId(order.orderId)) ??
+        GuidHelper.orNull(HiveService.getOrderBillId(order.orderId));
     Navigator.pop(context); // Close dialog
 
     Navigator.push(

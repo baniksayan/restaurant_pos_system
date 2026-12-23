@@ -10,6 +10,8 @@ import 'package:restaurant_pos_system/features/dashboard/providers/table_provide
 import 'package:restaurant_pos_system/features/order_taking/providers/animated_cart_provider.dart';
 import 'package:restaurant_pos_system/features/billing/providers/billing_provider.dart';
 import 'package:restaurant_pos_system/data/remote/api_service.dart';
+import 'package:restaurant_pos_system/data/models/bill_details_response.dart'
+    as bill_details;
 import 'package:restaurant_pos_system/data/models/bill_generation_models.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:restaurant_pos_system/shared/widgets/layout/shimmer_effect.dart';
@@ -56,6 +58,9 @@ class _PaymentPageState extends State<PaymentPage>
   /// Tenders staged for this bill in this session.
   final List<TenderLine> _tenders = [];
 
+  /// Individual payment rows already saved against this bill on the server.
+  List<bill_details.PaymentDetail> _previousPayments = [];
+
   bool _processing = false;
   String? _fetchedOrderNumber;
   String? _fetchedOrderId;
@@ -96,7 +101,7 @@ class _PaymentPageState extends State<PaymentPage>
     setState(() => _loadingDetails = true);
 
     try {
-      String? effectiveBillId = widget.billId;
+      String? effectiveBillId = GuidHelper.orNull(widget.billId);
 
       // 1. Fetch order details if orderId is provided
       if (widget.orderId != null && widget.orderId!.isNotEmpty) {
@@ -123,6 +128,7 @@ class _PaymentPageState extends State<PaymentPage>
               data.orderDetailList!.isNotEmpty) {
             double itemsSum = 0.0;
             for (var item in data.orderDetailList!) {
+              if (item.isCancelled) continue;
               final price =
                   item.totPrice?.toDouble() ??
                   ((item.itemPrice?.toDouble() ?? 0.0) *
@@ -137,9 +143,9 @@ class _PaymentPageState extends State<PaymentPage>
       }
 
       // 2. Fetch bill details if billId is available
-      if (effectiveBillId != null && effectiveBillId.isNotEmpty) {
+      if (GuidHelper.isValid(effectiveBillId)) {
         final billDetails = await ApiService.getBillDetailByBillId(
-          billId: effectiveBillId,
+          billId: effectiveBillId!,
         );
 
         if (billDetails != null &&
@@ -150,8 +156,17 @@ class _PaymentPageState extends State<PaymentPage>
             _fetchedBillNumber = fetchedNo;
           }
           final billAmt = billDetails.data!.billHeadDt.effectivePayableAmount;
-          if (billAmt > 0) {
+          if (billAmt > 0.004) {
             _actualBillAmount = billAmt;
+          } else {
+            final subtotal = billDetails.data!.effectiveSubtotalAmount;
+            if (subtotal > 0.004) {
+              final taxPct = billDetails.data!.taxInf.fold<double>(
+                0.0,
+                (sum, t) => sum + t.taxPercentage,
+              );
+              _actualBillAmount = subtotal * (1 + taxPct / 100.0);
+            }
           }
 
           if (billDetails.data!.billOrderDt.isNotEmpty) {
@@ -177,17 +192,38 @@ class _PaymentPageState extends State<PaymentPage>
           }
         }
 
-        final paid = await ApiService.getPaidAmountForBill(
+        final fetchedPayments = await ApiService.getPaymentsForBill(
           billId: effectiveBillId,
         );
-        if (paid != null && paid > 0) {
-          _alreadyPaidAmount = paid;
-        } else if (billDetails?.data != null && billDetails!.data!.totalPaidAmount > 0) {
+        if (fetchedPayments != null && fetchedPayments.isNotEmpty) {
+          _previousPayments = List<bill_details.PaymentDetail>.from(
+            fetchedPayments,
+          );
+          _alreadyPaidAmount = fetchedPayments.fold<double>(
+            0.0,
+            (sum, p) => sum + p.paymentAmount,
+          );
+        } else if (billDetails?.data != null &&
+            billDetails!.data!.totalPaidAmount > 0.004) {
+          _previousPayments = List<bill_details.PaymentDetail>.from(
+            billDetails.data!.paymentDetail,
+          );
           _alreadyPaidAmount = billDetails.data!.totalPaidAmount;
         }
 
+        debugPrint(
+          '[PaymentPage] Loaded billId=$effectiveBillId total=$billTotalAmount '
+          'apiPayments=${fetchedPayments?.length} '
+          'billDetailPayments=${billDetails?.data?.paymentDetail.length} '
+          'alreadyPaid=$_alreadyPaidAmount',
+        );
+
         // Check if already paid in full from earlier transaction
-        final bool isAlreadyFullyPaid = (billTotalAmount > 0 && _alreadyPaidAmount >= billTotalAmount - 0.004) ||
+        final bool isAlreadyFullyPaid =
+            CurrencyConstants.isAmountSettled(
+              total: billTotalAmount,
+              paid: _alreadyPaidAmount,
+            ) ||
             (billDetails?.data?.isPaidInFull == true);
 
         if (isAlreadyFullyPaid) {
@@ -310,6 +346,12 @@ class _PaymentPageState extends State<PaymentPage>
 
   /// Remaining balance after considering staged tenders and cash round-off.
   double get _remainingAfterStaged {
+    if (CurrencyConstants.isAmountSettled(
+      total: billTotalAmount,
+      paid: _totalCovered,
+    )) {
+      return 0.0;
+    }
     final left = billTotalAmount - _totalCovered;
     return left > 0.004 ? left : 0.0;
   }
@@ -318,10 +360,19 @@ class _PaymentPageState extends State<PaymentPage>
   bool get _fullySettled => _remainingAfterStaged <= 0.004;
 
   bool get _isAlreadySettled =>
-      _savedSettled || (_alreadyPaidAmount >= billTotalAmount - 0.004 && billTotalAmount > 0);
+      _savedSettled ||
+      CurrencyConstants.isAmountSettled(
+        total: billTotalAmount,
+        paid: _alreadyPaidAmount,
+      );
 
   PaymentStatusState get _currentStatus {
-    if (_isAlreadySettled || _fullySettled || (billTotalAmount > 0 && _totalCovered >= billTotalAmount - 0.004)) {
+    if (_isAlreadySettled ||
+        _fullySettled ||
+        CurrencyConstants.isAmountSettled(
+          total: billTotalAmount,
+          paid: _totalCovered,
+        )) {
       return PaymentStatusState.paidInFull;
     }
     if (_totalPaid > 0.004) {
@@ -389,7 +440,9 @@ class _PaymentPageState extends State<PaymentPage>
   Widget build(BuildContext context) {
     final currentStatus = _currentStatus;
 
-    return Scaffold(
+    return PopScope(
+      canPop: !_processing,
+      child: Scaffold(
       backgroundColor: Colors.white,
       appBar: AppBar(
         elevation: 0,
@@ -398,20 +451,22 @@ class _PaymentPageState extends State<PaymentPage>
         centerTitle: false,
         leading: IconButton(
           icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
-          onPressed: () async {
-            await HapticHelper.triggerFeedback();
-            if (context.mounted) {
-              if (_isAlreadySettled) {
-                try {
-                  final tp = Provider.of<TableProvider>(context, listen: false);
-                  final navProvider = Provider.of<NavigationProvider>(context, listen: false);
-                  navProvider.clearTableSelection();
-                  tp.refreshTables();
-                } catch (_) {}
-              }
-              Navigator.pop(context);
-            }
-          },
+          onPressed: _processing
+              ? null
+              : () async {
+                  await HapticHelper.triggerFeedback();
+                  if (context.mounted) {
+                    if (_isAlreadySettled) {
+                      try {
+                        final tp = Provider.of<TableProvider>(context, listen: false);
+                        final navProvider = Provider.of<NavigationProvider>(context, listen: false);
+                        navProvider.clearTableSelection();
+                        tp.refreshTables();
+                      } catch (_) {}
+                    }
+                    Navigator.pop(context);
+                  }
+                },
         ),
         title: const Text(
           'Payment',
@@ -494,6 +549,7 @@ class _PaymentPageState extends State<PaymentPage>
                       tenders: _tenders,
                       billTotal: billTotalAmount,
                       previouslyPaid: _alreadyPaidAmount,
+                      previousPayments: _previousPayments,
                       onRemove: _removeTender,
                       onAddAnotherPayment: _addTender,
                       isFullySettled: _fullySettled,
@@ -578,6 +634,7 @@ class _PaymentPageState extends State<PaymentPage>
                 child: _buildSingleActionButton(),
               ),
             ),
+      ),
     );
   }
 
@@ -662,6 +719,7 @@ class _PaymentPageState extends State<PaymentPage>
   }
 
   Future<void> _processPayment() async {
+    if (_processing || _tenders.isEmpty) return;
     await HapticHelper.triggerFeedback();
     if (!mounted) return;
     setState(() => _processing = true);
@@ -701,9 +759,7 @@ class _PaymentPageState extends State<PaymentPage>
 
       if (response?.isPaymentSaved == true) {
         final now = DateTime.now();
-        if (widget.billId != null && widget.billId!.isNotEmpty) {
-          await HiveService.saveBillTimestamp(widget.billId!, now);
-        }
+        await HiveService.saveBillTimestamp(billId, now);
         final settledOrderId = effectiveOrderId;
         if (settledOrderId != null && settledOrderId.isNotEmpty) {
           await HiveService.saveBillTimestamp(settledOrderId, now);
@@ -712,10 +768,23 @@ class _PaymentPageState extends State<PaymentPage>
           await HiveService.saveBillTimestamp(widget.orderNumber!, now);
         }
 
-        final isFullyPaidNow = billTotalAmount > 0.004 &&
-            (_remainingAfterStaged <= 0.004 ||
-                (_totalCovered >= billTotalAmount - 0.004));
+        final isFullyPaidNow =
+            CurrencyConstants.isAmountSettled(
+              total: billTotalAmount,
+              paid: _totalCovered,
+            ) ||
+            (billTotalAmount > 0.004 && _remainingAfterStaged <= 0.004);
 
+        final savedBatch = _tenders
+            .map(
+              (t) => bill_details.PaymentDetail(
+                paymentMode: t.label,
+                paymentAmount: t.amount,
+                returnAmt: t.returnAmount,
+                refId: t.refId,
+              ),
+            )
+            .toList();
         final double paidThisSession = _stagedTotal;
         final double returnThisSession = totalReturnAmount;
         final double remainingDueAfterThis = _remainingAfterStaged;
@@ -757,6 +826,10 @@ class _PaymentPageState extends State<PaymentPage>
 
               navProvider.clearTableSelection();
               tp.clearCurrentOrder();
+            } else if (settledOrderId != null && settledOrderId.isNotEmpty) {
+              tp.storeBillId(settledOrderId, billId);
+              await HiveService.saveOrderBillId(settledOrderId, billId);
+              tp.markOrderBilled(settledOrderId, billId: billId);
             }
 
             // Always refresh tables so pending/billed states remain synchronized
@@ -767,6 +840,7 @@ class _PaymentPageState extends State<PaymentPage>
         }
 
         setState(() {
+          _previousPayments.addAll(savedBatch);
           _alreadyPaidAmount += _stagedTotal;
           _tenders.clear();
           if (isFullyPaidNow) {

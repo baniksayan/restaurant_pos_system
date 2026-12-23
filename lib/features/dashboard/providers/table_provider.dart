@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
+import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
 import 'package:restaurant_pos_system/core/utils/guid_helper.dart';
 import 'package:restaurant_pos_system/core/utils/connectivity_helper.dart';
 import 'package:restaurant_pos_system/data/remote/api_service.dart';
@@ -520,7 +521,11 @@ class TableProvider extends ChangeNotifier {
                     billAmt = matchedBill.totalAmount;
                   }
 
-                  final bool isPaidInFull = (billAmt > 0 && effectivePaid >= (billAmt - 0.004)) ||
+                  final bool isPaidInFull =
+                      CurrencyConstants.isAmountSettled(
+                        total: billAmt,
+                        paid: effectivePaid,
+                      ) ||
                       (billDetails?.data?.isPaidInFull == true);
 
                   if (isPaidInFull) {

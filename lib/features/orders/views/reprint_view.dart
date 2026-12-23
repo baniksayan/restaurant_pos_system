@@ -5,6 +5,7 @@ import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/core/constants/app_radius.dart';
 import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
 import 'package:restaurant_pos_system/core/utils/date_time_formatter.dart';
+import 'package:restaurant_pos_system/core/utils/guid_helper.dart';
 import 'package:restaurant_pos_system/core/utils/haptic_helper.dart';
 import 'package:restaurant_pos_system/core/utils/snackbar_helper.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
@@ -361,9 +362,54 @@ class _ReprintViewState extends State<ReprintView> {
         return;
       }
 
+      // Hydrate actual paid/due amounts from GetPaymentDtByBillId because
+      // GetBillForReprint only returns a raw isPaid flag without paidAmount/balanceAmount.
+      // Run in small batches to avoid flooding the backend on wide date ranges.
+      final List<PendingBill> hydratedBills = [];
+      const int batchSize = 6;
+      for (var i = 0; i < bills.length; i += batchSize) {
+        final chunk = bills.skip(i).take(batchSize).toList();
+        final resolvedChunk = await Future.wait(
+          chunk.map((b) async {
+            if (!GuidHelper.isValid(b.billId)) return b;
+            double? apiPaid;
+            try {
+              apiPaid = await ApiService.getPaidAmountForBill(billId: b.billId);
+            } catch (_) {}
+            if (apiPaid == null) return b;
+            if (apiPaid <= 0.004) {
+              // Keep existing server-reported Paid/Partially Paid status when
+              // payment rows are absent (e.g. historical bills).
+              return b;
+            }
+            if (CurrencyConstants.isAmountSettled(
+              total: b.amount,
+              paid: apiPaid,
+            )) {
+              return b.copyWith(
+                paidAmount: apiPaid,
+                balanceAmount: 0.0,
+                isPaid: 2,
+                paymentStatus: 'Paid',
+              );
+            }
+            final due = (b.amount - apiPaid) > 0 ? (b.amount - apiPaid) : 0.0;
+            return b.copyWith(
+              paidAmount: apiPaid,
+              balanceAmount: due,
+              isPaid: 1,
+              paymentStatus: 'Partially Paid',
+            );
+          }),
+        );
+        hydratedBills.addAll(resolvedChunk);
+      }
+
+      if (!mounted) return;
+
       // Only keep Paid and Partially Paid bills in Reprint Bills
       var visibleBills =
-          bills.where((b) => b.isPaidOrPartiallyPaid).toList();
+          hydratedBills.where((b) => b.isPaidOrPartiallyPaid).toList();
 
       // Backfill real clock time (HH:mm:ss) from OrderHeadList when GetBillForReprint omits time
       final needsTimeBackfill = visibleBills.any(
@@ -2589,7 +2635,7 @@ class _ReprintBillCard extends StatelessWidget {
                           Padding(
                             padding: const EdgeInsets.only(top: 2),
                             child: Text(
-                              'Due: ${CurrencyConstants.format(bill.balanceAmount > 0 ? bill.balanceAmount : (bill.amount - bill.paidAmount))}',
+                              'Due: ${CurrencyConstants.format(bill.effectiveDueAmount)}',
                               style: const TextStyle(
                                 fontSize: 11,
                                 fontWeight: FontWeight.w700,

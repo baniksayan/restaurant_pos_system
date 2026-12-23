@@ -137,20 +137,29 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
       final List<PendingBill> detailedBills = [];
 
       if (bills != null && bills.isNotEmpty) {
-        // Query paid amount for all bills so we never rely on ambiguous raw isPaid bit
+        // Query paid amount for all bills so we never rely on ambiguous raw isPaid bit.
+        // Preserve server-reported status when the per-bill payment lookup fails (null).
         final resolvedBills = await Future.wait(
           bills.map((b) async {
-            double paid = 0.0;
-            try {
-              final apiPaid =
-                  await ApiService.getPaidAmountForBill(billId: b.billId);
-              if (apiPaid != null && apiPaid > 0) {
-                paid = apiPaid;
-              }
-            } catch (_) {}
+            double? apiPaid;
+            if (GuidHelper.isValid(b.billId)) {
+              try {
+                apiPaid =
+                    await ApiService.getPaidAmountForBill(billId: b.billId);
+              } catch (_) {}
+            }
 
+            if (apiPaid == null) {
+              if (b.isFullyPaid) return null;
+              return b;
+            }
+
+            final paid = apiPaid > 0 ? apiPaid : 0.0;
             final total = b.amount;
-            final isFullyPaid = total > 0.004 && paid >= (total - 0.004);
+            final isFullyPaid = CurrencyConstants.isAmountSettled(
+              total: total,
+              paid: paid,
+            );
             if (isFullyPaid) return null; // Settled bill, exclude
 
             final due = (total - paid) > 0 ? (total - paid) : 0.0;
@@ -257,10 +266,11 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
                     }
                   }
 
-                  // Compute items total from order lines
+                  // Compute items total from active (non-cancelled) order lines
                   double itemsTotal = 0.0;
                   if (od?.orderDetailList != null && od!.orderDetailList!.isNotEmpty) {
                     for (final item in od.orderDetailList!) {
+                      if (item.isCancelled) continue;
                       final price = item.totPrice?.toDouble() ??
                           ((item.itemPrice?.toDouble() ?? 0.0) *
                               (item.productQty ?? 1));
@@ -275,13 +285,16 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
 
                   // If valid billId, fetch bill details and paid amount
                   double paidAmount = 0.0;
-                  if (billId != null && billId.isNotEmpty) {
+                  double? billDetailPaid;
+                  double? apiPaid;
+                  if (GuidHelper.isValid(billId)) {
                     try {
                       final billResp = await ApiService.getBillDetailByBillId(
-                        billId: billId,
+                        billId: billId!,
                       );
                       if (billResp != null && billResp.data != null) {
                         final data = billResp.data!;
+                        billDetailPaid = data.totalPaidAmount;
                         if (data.billHeadDt.effectivePayableAmount > 0) {
                           billTotal = data.billHeadDt.effectivePayableAmount;
                         }
@@ -302,17 +315,22 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
                     }
 
                     try {
-                      final paid = await ApiService.getPaidAmountForBill(
-                        billId: billId,
+                      apiPaid = await ApiService.getPaidAmountForBill(
+                        billId: billId!,
                       );
-                      if (paid != null && paid > 0) {
-                        paidAmount = paid;
-                      }
                     } catch (e) {
                       debugPrint(
                         '[PendingPayments] getPaidAmountForBill error: $e',
                       );
                     }
+                  }
+
+                  if (apiPaid != null && apiPaid > 0) {
+                    paidAmount = apiPaid;
+                  } else if (billDetailPaid != null && billDetailPaid > 0) {
+                    paidAmount = billDetailPaid;
+                  } else if (apiPaid == null && existingIndex >= 0) {
+                    paidAmount = detailedBills[existingIndex].paidAmount;
                   }
 
                   if (billTotal <= 0 && itemsTotal > 0) {
@@ -343,16 +361,32 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
                       HiveService.getBillTimestamp(order.orderId) ??
                       now;
 
-                  final dueAmount = (billTotal - paidAmount) > 0
-                      ? (billTotal - paidAmount)
-                      : 0.0;
-
-                  final isFullyPaid = billTotal > 0 && paidAmount >= (billTotal - 0.004);
+                  final isFullyPaid = CurrencyConstants.isAmountSettled(
+                    total: billTotal,
+                    paid: paidAmount,
+                  );
                   final isPartiallyPaid = paidAmount > 0.004 && !isFullyPaid;
+                  final dueAmount = isFullyPaid
+                      ? 0.0
+                      : ((billTotal - paidAmount) > 0
+                          ? (billTotal - paidAmount)
+                          : 0.0);
 
                   if (!isFullyPaid && (dueAmount > 0.001 || billTotal > 0.001)) {
+                    final activeLines = od?.orderDetailList
+                        ?.where((d) => !d.isCancelled)
+                        .toList();
+                    final dishCount = activeLines
+                            ?.where((d) => !d.isAddOnLine)
+                            .length ??
+                        0;
+                    final resolvedItemCount = dishCount > 0
+                        ? dishCount
+                        : ((activeLines != null && activeLines.isNotEmpty)
+                            ? activeLines.length
+                            : 1);
                     final synthesizedBill = PendingBill(
-                      billId: billId ?? order.orderId,
+                      billId: GuidHelper.isValid(billId) ? billId! : '',
                       billNo: billNo,
                       orderNo: order.generatedOrderNo.isNotEmpty
                           ? order.generatedOrderNo
@@ -361,9 +395,7 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
                       amount: billTotal,
                       paidAmount: paidAmount,
                       balanceAmount: dueAmount,
-                      itemCount: (od?.orderDetailList != null && od!.orderDetailList!.isNotEmpty)
-                          ? od.orderDetailList!.length
-                          : 1,
+                      itemCount: resolvedItemCount,
                       isPaid: isPartiallyPaid ? 1 : 0,
                       paymentStatus: isPartiallyPaid
                           ? 'Partially Paid'
@@ -530,34 +562,79 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
     await HapticHelper.triggerFeedback();
     if (!mounted) return;
 
-    setState(() => _openingBillId = bill.billId);
+    setState(
+      () => _openingBillId =
+          bill.billId.isNotEmpty ? bill.billId : bill.orderNo,
+    );
     try {
       final tp = context.read<TableProvider>();
       String? matchedTableId;
       String? matchedOrderId;
+      String? resolvedBillId =
+          GuidHelper.isValid(bill.billId) ? bill.billId : null;
 
       for (final t in tp.tables) {
         for (final o in t.activeOrders) {
           if ((bill.orderNo.isNotEmpty &&
                   (o.generatedOrderNo.trim() == bill.orderNo.trim() ||
                       GuidHelper.areEqual(o.orderId, bill.orderNo))) ||
-              (o.billId != null && GuidHelper.areEqual(o.billId, bill.billId)) ||
-              GuidHelper.areEqual(tp.getBillId(o.orderId), bill.billId) ||
-              GuidHelper.areEqual(
-                  HiveService.getOrderBillId(o.orderId), bill.billId) ||
-              GuidHelper.areEqual(o.orderId, bill.billId)) {
+              (resolvedBillId != null &&
+                  o.billId != null &&
+                  GuidHelper.areEqual(o.billId, resolvedBillId)) ||
+              (resolvedBillId != null &&
+                  GuidHelper.areEqual(
+                    tp.getBillId(o.orderId),
+                    resolvedBillId,
+                  )) ||
+              (resolvedBillId != null &&
+                  GuidHelper.areEqual(
+                    HiveService.getOrderBillId(o.orderId),
+                    resolvedBillId,
+                  ))) {
             matchedTableId = t.id;
             matchedOrderId = o.orderId;
+            if (resolvedBillId == null) {
+              final candidate = o.billId ??
+                  tp.getBillId(o.orderId) ??
+                  HiveService.getOrderBillId(o.orderId);
+              if (GuidHelper.isValid(candidate) &&
+                  !GuidHelper.areEqual(candidate, o.orderId)) {
+                resolvedBillId = candidate;
+              }
+            }
             break;
           }
         }
         if (matchedTableId != null) break;
       }
 
-      if (matchedOrderId == null && GuidHelper.isValid(bill.billId)) {
+      if (resolvedBillId == null && matchedOrderId != null) {
+        try {
+          final odResp =
+              await ApiService.getOrderDetailById(orderId: matchedOrderId);
+          final od = odResp?.data?.firstOrNull;
+          if (od != null && GuidHelper.isValid(od.billId)) {
+            resolvedBillId = od.billId;
+            tp.storeBillId(matchedOrderId, resolvedBillId!);
+            await HiveService.saveOrderBillId(matchedOrderId, resolvedBillId);
+          }
+        } catch (_) {}
+      }
+
+      if (resolvedBillId == null) {
+        if (mounted) {
+          AppSnackBar.showError(
+            context,
+            'Bill ID is unavailable for this order. Please pull down to refresh.',
+          );
+        }
+        return;
+      }
+
+      if (matchedOrderId == null) {
         try {
           final bResp =
-              await ApiService.getBillDetailByBillId(billId: bill.billId);
+              await ApiService.getBillDetailByBillId(billId: resolvedBillId);
           if (bResp != null && bResp.data != null) {
             if (bResp.data!.billOrderDt.isNotEmpty) {
               matchedOrderId = bResp.data!.billOrderDt.first.orderId;
@@ -583,7 +660,7 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
         MaterialPageRoute(
           builder:
               (_) => PaymentPage(
-                billId: bill.billId,
+                billId: resolvedBillId,
                 billNumber: bill.billNo,
                 orderId: matchedOrderId,
                 tableId: matchedTableId,

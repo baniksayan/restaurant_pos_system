@@ -15,6 +15,12 @@ class AppAssets {
   static const String tableBillSettled =
       'assets/images/icons/bill_settled_icon.png';
 
+  // Illustrations
+  static const String runningOrderIllustration =
+      'assets/images/icons/whizeats_running_order_illustration.svg';
+  static const String switchRoleIllustration =
+      'assets/images/icons/switch_role_illustration.svg';
+
   // Analytics & Media
   static const String analyticsFood =
       'assets/images/analytics/food/grilled-burger-french-fries-food-generative-ai.jpg';

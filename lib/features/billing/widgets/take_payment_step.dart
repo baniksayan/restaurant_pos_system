@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
 import 'package:restaurant_pos_system/core/utils/haptic_helper.dart';
 import 'package:restaurant_pos_system/features/payment/models/tender_line.dart';
 import 'package:restaurant_pos_system/features/payment/widgets/add_tender_sheet.dart';
@@ -43,6 +44,12 @@ class _TakePaymentStepState extends State<TakePaymentStep> {
   double get _totalCovered => _stagedTotal + _totalRoundOff;
 
   double get _remaining {
+    if (CurrencyConstants.isAmountSettled(
+      total: widget.total,
+      paid: _totalCovered,
+    )) {
+      return 0.0;
+    }
     final left = widget.total - _totalCovered;
     return left > 0.004 ? left : 0.0;
   }
@@ -62,7 +69,11 @@ class _TakePaymentStepState extends State<TakePaymentStep> {
   bool get _hasBill => _resolvedBillLabel.isNotEmpty;
 
   PaymentStatusState get _currentStatus {
-    if (_fullySettled || (widget.total > 0 && _totalCovered >= widget.total - 0.004)) {
+    if (_fullySettled ||
+        CurrencyConstants.isAmountSettled(
+          total: widget.total,
+          paid: _totalCovered,
+        )) {
       return PaymentStatusState.paidInFull;
     }
     if (_stagedTotal > 0.004) {

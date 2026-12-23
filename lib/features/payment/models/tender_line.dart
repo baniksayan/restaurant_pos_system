@@ -73,7 +73,7 @@ class TenderLine {
   }
 
   /// The shape SavePayment expects. `status` defaults to settled (2), which
-  /// is what the billing counter records for a completed tender.
+  /// matches the live backend / billing counter client contract.
   PaymentDetail toPaymentDetail() => PaymentDetail(
     paymentAmount: amount,
     modeId: modeId,

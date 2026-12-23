@@ -1,3 +1,4 @@
+import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
 import 'package:restaurant_pos_system/core/utils/date_time_formatter.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
 
@@ -44,12 +45,13 @@ class PendingBill {
   double get totalAmount => amount;
 
   /// Anything not fully settled still needs collecting.
-  bool get isOutstanding => isPaid != 2 && effectiveDueAmount > 0.004;
+  bool get isOutstanding => !isFullyPaid && effectiveDueAmount > 0.004;
 
   bool get isPartiallyPaid =>
-      isPaid == 1 ||
-      (!isFullyPaid && paymentStatus.trim().toLowerCase().contains('partial')) ||
-      (effectivePaidAmount > 0.004 && effectiveDueAmount > 0.004);
+      !isFullyPaid &&
+      (isPaid == 1 ||
+          paymentStatus.trim().toLowerCase().contains('partial') ||
+          (effectivePaidAmount > 0.004 && effectiveDueAmount > 0.004));
 
   bool get isFullyPaid {
     final status = paymentStatus.trim().toLowerCase();
@@ -57,7 +59,10 @@ class PendingBill {
         status == 'paid' ||
         status == 'settled' ||
         status == 'completed' ||
-        (amount > 0.004 && effectiveDueAmount <= 0.004);
+        CurrencyConstants.isAmountSettled(
+          total: amount,
+          paid: effectivePaidAmount,
+        );
   }
 
   bool get isPaidOrPartiallyPaid => isFullyPaid || isPartiallyPaid;
@@ -66,7 +71,7 @@ class PendingBill {
 
   /// The actual outstanding due balance that the customer still needs to pay.
   double get effectiveDueAmount {
-    if (isPaid == 2) return 0.0;
+    if (isPaid == 2 || isFullyPaid) return 0.0;
     if (balanceAmount > 0) return balanceAmount;
     if (isPaid == 0) return amount;
     final diff = amount - paidAmount;
@@ -235,7 +240,10 @@ class PendingBill {
     }
 
     // Unify status and balance calculations without erasing server-reported Partially Paid status
-    if (totalAmount > 0.004 && effectiveBalance <= 0.004 && effectivePaid >= totalAmount - 0.004) {
+    if (CurrencyConstants.isAmountSettled(
+      total: totalAmount,
+      paid: effectivePaid,
+    )) {
       isPaidVal = 2;
       effectiveBalance = 0.0;
     } else if (effectivePaid > 0.004 && effectiveBalance > 0.004) {

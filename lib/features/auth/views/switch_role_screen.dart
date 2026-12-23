@@ -1,11 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
+import 'package:restaurant_pos_system/core/constants/app_assets.dart';
 import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/core/constants/app_strings.dart';
 import 'package:restaurant_pos_system/core/utils/haptic_helper.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
 import 'package:restaurant_pos_system/features/auth/providers/auth_provider.dart';
-import 'package:restaurant_pos_system/shared/widgets/buttons/animated_button.dart';
 import 'package:restaurant_pos_system/shared/widgets/feedback/app_message_banner.dart';
 import 'package:restaurant_pos_system/shared/widgets/overlays/hourglass_loading_overlay.dart';
 
@@ -111,124 +112,227 @@ class _SwitchRoleScreenState extends State<SwitchRoleScreen> {
         children: [
           Scaffold(
             backgroundColor: AppColors.backgroundEnd,
-            appBar: AppBar(
-              title: Text(
-                AppStrings.auth.switchRole,
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.textPrimary,
+            body: Stack(
+              children: [
+                // Subtle soft indigo wave glow behind top-right hero illustration
+                const Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: 290,
+                  child: IgnorePointer(
+                    child: CustomPaint(painter: _TopHeroWavePainter()),
+                  ),
                 ),
-              ),
-              centerTitle: false,
-              backgroundColor: AppColors.surface,
-              foregroundColor: AppColors.textPrimary,
-              elevation: 0,
-              surfaceTintColor: Colors.transparent,
-              bottom: PreferredSize(
-                preferredSize: const Size.fromHeight(1),
-                child: Container(height: 1, color: AppColors.border),
-              ),
-            ),
-            body: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 560),
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 20, 16, 24),
+
+                SafeArea(
+                  bottom: false,
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _buildContextCard(
-                        displayName: displayName,
-                        email: email,
-                        restaurantName: restaurantName,
-                        currentRoleLabel:
-                            currentRole?.displayName ??
-                            authProvider.userRole ??
-                            'Active Session',
-                      ),
-                      const SizedBox(height: 20),
-                      Text(
-                        AppStrings.auth.chooseRole,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: AppColors.textPrimary,
+                      // Clean top bar matching screenshot
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+                        child: Row(
+                          children: [
+                            Material(
+                              color: AppColors.primary.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(12),
+                              child: InkWell(
+                                onTap:
+                                    _isSwitching
+                                        ? null
+                                        : () => Navigator.of(context).maybePop(),
+                                borderRadius: BorderRadius.circular(12),
+                                child: const SizedBox(
+                                  width: 40,
+                                  height: 40,
+                                  child: Icon(
+                                    Icons.arrow_back_rounded,
+                                    size: 20,
+                                    color: AppColors.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Text(
+                              AppStrings.auth.switchRole,
+                              style: const TextStyle(
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.textPrimary,
+                                letterSpacing: -0.2,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(height: 4),
-                      Text(
-                        AppStrings.auth.chooseRoleSubtitle,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          color: AppColors.textSecondary,
-                          height: 1.35,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      if (_errorMessage != null)
-                        AppMessageBanner(
-                          message: _errorMessage!,
-                          type: MessageBannerType.error,
-                          onDismiss: () => setState(() => _errorMessage = null),
-                        ),
-                      if (eligibleRoles.isEmpty)
-                        AppMessageBanner(
-                          message: AppStrings.auth.accessDeniedMessage,
-                          type: MessageBannerType.error,
-                          margin: EdgeInsets.zero,
-                        )
-                      else ...[
-                        if (eligibleRoles.length == 1)
-                          const AppMessageBanner(
-                            message:
-                                'Only one eligible application role is assigned to your account for this restaurant.',
-                            type: MessageBannerType.info,
-                          ),
-                        ListView.separated(
-                          shrinkWrap: true,
-                          physics: const NeverScrollableScrollPhysics(),
-                          itemCount: eligibleRoles.length,
-                          separatorBuilder:
-                              (_, __) => const SizedBox(height: 10),
-                          itemBuilder: (context, index) {
-                            final option = eligibleRoles[index];
-                            final isSelected =
-                                selectedOption?.role == option.role;
-                            final isActive = option.role == currentRole;
-                            return _buildRoleOptionCard(
-                              option: option,
-                              isSelected: isSelected,
-                              isActive: isActive,
-                              onTap:
-                                  _isSwitching
-                                      ? null
-                                      : () {
-                                        HapticHelper.triggerFeedback();
-                                        setState(() {
-                                          _selectedRole = option.role;
-                                          _errorMessage = null;
-                                        });
+
+                      // Main scrollable body
+                      Expanded(
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 560),
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  // Hero Row: Title + Subtitle (left) | SVG Illustration (right)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 6,
+                                    ),
+                                    child: Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.center,
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            crossAxisAlignment:
+                                                CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                AppStrings.auth.switchRole,
+                                                style: const TextStyle(
+                                                  fontSize: 26,
+                                                  fontWeight: FontWeight.w800,
+                                                  color: AppColors.textPrimary,
+                                                  letterSpacing: -0.5,
+                                                  height: 1.15,
+                                                ),
+                                              ),
+                                              const SizedBox(height: 8),
+                                              const Text(
+                                                'Change your active role for\nthis session.',
+                                                style: TextStyle(
+                                                  fontSize: 13.5,
+                                                  fontWeight: FontWeight.w500,
+                                                  color:
+                                                      AppColors.textSecondary,
+                                                  height: 1.38,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        SvgPicture.asset(
+                                          AppAssets.switchRoleIllustration,
+                                          width: 148,
+                                          fit: BoxFit.contain,
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  const SizedBox(height: 12),
+
+                                  // Signed-in Context Card
+                                  _buildContextCard(
+                                    displayName: displayName,
+                                    email: email,
+                                    restaurantName: restaurantName,
+                                    currentRoleLabel:
+                                        currentRole?.displayName ??
+                                        authProvider.userRole ??
+                                        'Active Session',
+                                  ),
+                                  const SizedBox(height: 22),
+
+                                  // Section Heading
+                                  const Text(
+                                    'Choose a Role',
+                                    style: TextStyle(
+                                      fontSize: 18.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: AppColors.textPrimary,
+                                      letterSpacing: -0.3,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    AppStrings.auth.chooseRoleSubtitle,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w500,
+                                      color: AppColors.textSecondary,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+
+                                  if (_errorMessage != null)
+                                    AppMessageBanner(
+                                      message: _errorMessage!,
+                                      type: MessageBannerType.error,
+                                      onDismiss:
+                                          () => setState(
+                                            () => _errorMessage = null,
+                                          ),
+                                    ),
+
+                                  if (eligibleRoles.isEmpty)
+                                    AppMessageBanner(
+                                      message:
+                                          AppStrings.auth.accessDeniedMessage,
+                                      type: MessageBannerType.error,
+                                      margin: EdgeInsets.zero,
+                                    )
+                                  else ...[
+                                    if (eligibleRoles.length == 1)
+                                      const AppMessageBanner(
+                                        message:
+                                            'Only one eligible application role is assigned to your account for this restaurant.',
+                                        type: MessageBannerType.info,
+                                      ),
+                                    ListView.separated(
+                                      shrinkWrap: true,
+                                      physics:
+                                          const NeverScrollableScrollPhysics(),
+                                      itemCount: eligibleRoles.length,
+                                      separatorBuilder:
+                                          (_, __) => const SizedBox(height: 12),
+                                      itemBuilder: (context, index) {
+                                        final option = eligibleRoles[index];
+                                        final isSelected =
+                                            selectedOption?.role == option.role;
+                                        final isActive =
+                                            option.role == currentRole;
+                                        return _buildRoleOptionCard(
+                                          option: option,
+                                          isSelected: isSelected,
+                                          isActive: isActive,
+                                          onTap:
+                                              _isSwitching
+                                                  ? null
+                                                  : () {
+                                                    HapticHelper.triggerFeedback();
+                                                    setState(() {
+                                                      _selectedRole =
+                                                          option.role;
+                                                      _errorMessage = null;
+                                                    });
+                                                  },
+                                        );
                                       },
-                            );
-                          },
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                          ),
                         ),
-                      ],
+                      ),
                     ],
                   ),
                 ),
-              ),
+              ],
             ),
             bottomNavigationBar:
                 eligibleRoles.isEmpty
                     ? null
                     : Container(
-                      decoration: const BoxDecoration(
-                        color: AppColors.surface,
-                        border: Border(
-                          top: BorderSide(color: AppColors.border, width: 1),
-                        ),
-                      ),
+                      color: AppColors.backgroundEnd,
                       child: SafeArea(
                         top: false,
                         child: Center(
@@ -238,25 +342,17 @@ class _SwitchRoleScreenState extends State<SwitchRoleScreen> {
                             child: Padding(
                               padding: const EdgeInsets.fromLTRB(
                                 16,
-                                12,
+                                10,
                                 16,
-                                16,
+                                18,
                               ),
-                              child: AnimatedButton(
-                                width: double.infinity,
-                                height: 50,
-                                text:
-                                    selectedOption != null && !isAlreadyActive
-                                        ? 'Switch to ${selectedOption.displayLabel}'
-                                        : 'Currently Active Role',
-                                isLoading: _isSwitching,
-                                isEnabled:
-                                    !_isSwitching &&
-                                    selectedOption != null &&
-                                    !isAlreadyActive,
-                                backgroundColor: AppColors.primary,
+                              child: _buildPrimarySwitchButton(
+                                selectedOption: selectedOption,
+                                isAlreadyActive: isAlreadyActive,
                                 onPressed:
-                                    selectedOption != null && !isAlreadyActive
+                                    !_isSwitching &&
+                                            selectedOption != null &&
+                                            !isAlreadyActive
                                         ? () => _confirmSwitch(
                                           authProvider,
                                           selectedOption!,
@@ -283,6 +379,74 @@ class _SwitchRoleScreenState extends State<SwitchRoleScreen> {
     );
   }
 
+  Widget _buildPrimarySwitchButton({
+    required EligibleRoleOption? selectedOption,
+    required bool isAlreadyActive,
+    required VoidCallback? onPressed,
+  }) {
+    final bool enabled = onPressed != null;
+    final label =
+        selectedOption != null && !isAlreadyActive
+            ? 'Switch to ${selectedOption.displayLabel}'
+            : 'Currently Active Role';
+
+    return Container(
+      height: 52,
+      decoration: BoxDecoration(
+        gradient:
+            enabled
+                ? const LinearGradient(
+                  begin: Alignment.centerLeft,
+                  end: Alignment.centerRight,
+                  colors: [AppColors.primary, AppColors.primaryDark],
+                )
+                : null,
+        color: enabled ? null : AppColors.border,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow:
+            enabled
+                ? [
+                  BoxShadow(
+                    color: AppColors.primary.withValues(alpha: 0.34),
+                    blurRadius: 16,
+                    offset: const Offset(0, 6),
+                  ),
+                ]
+                : null,
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(18),
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: BorderRadius.circular(18),
+          child: Center(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.swap_horiz_rounded,
+                  size: 21,
+                  color: enabled ? Colors.white : AppColors.textSecondary,
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                    color: enabled ? Colors.white : AppColors.textSecondary,
+                    letterSpacing: 0.1,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildContextCard({
     required String displayName,
     required String email,
@@ -293,13 +457,13 @@ class _SwitchRoleScreenState extends State<SwitchRoleScreen> {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: AppColors.surface,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(20),
         border: Border.all(color: AppColors.border),
-        boxShadow: const [
+        boxShadow: [
           BoxShadow(
-            color: AppColors.cardShadow,
-            blurRadius: 12,
-            offset: Offset(0, 4),
+            color: AppColors.primary.withValues(alpha: 0.06),
+            blurRadius: 16,
+            offset: const Offset(0, 5),
           ),
         ],
       ),
@@ -307,19 +471,19 @@ class _SwitchRoleScreenState extends State<SwitchRoleScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Container(
-            width: 44,
-            height: 44,
+            width: 56,
+            height: 56,
             decoration: BoxDecoration(
-              color: AppColors.primary.withValues(alpha: 0.12),
-              borderRadius: BorderRadius.circular(12),
+              color: AppColors.primary.withValues(alpha: 0.1),
+              borderRadius: BorderRadius.circular(16),
             ),
             child: const Icon(
               Icons.badge_outlined,
               color: AppColors.primary,
-              size: 22,
+              size: 26,
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 14),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -327,9 +491,10 @@ class _SwitchRoleScreenState extends State<SwitchRoleScreen> {
                 Text(
                   displayName,
                   style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
                     color: AppColors.textPrimary,
+                    letterSpacing: -0.2,
                   ),
                 ),
                 if (email.isNotEmpty && email != displayName) ...[
@@ -337,7 +502,8 @@ class _SwitchRoleScreenState extends State<SwitchRoleScreen> {
                   Text(
                     email,
                     style: const TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 12.8,
+                      fontWeight: FontWeight.w500,
                       color: AppColors.textSecondary,
                     ),
                     maxLines: 1,
@@ -345,22 +511,22 @@ class _SwitchRoleScreenState extends State<SwitchRoleScreen> {
                   ),
                 ],
                 if (restaurantName.isNotEmpty) ...[
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 5),
                   Row(
                     children: [
                       const Icon(
                         Icons.storefront_outlined,
-                        size: 14,
-                        color: AppColors.textSecondary,
+                        size: 14.5,
+                        color: AppColors.textPrimary,
                       ),
-                      const SizedBox(width: 5),
+                      const SizedBox(width: 6),
                       Expanded(
                         child: Text(
                           restaurantName,
                           style: const TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w500,
-                            color: AppColors.textSecondary,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.textPrimary,
                           ),
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -369,11 +535,11 @@ class _SwitchRoleScreenState extends State<SwitchRoleScreen> {
                     ],
                   ),
                 ],
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Container(
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 4,
+                    horizontal: 12,
+                    vertical: 5,
                   ),
                   decoration: BoxDecoration(
                     color: AppColors.primary.withValues(alpha: 0.1),
@@ -382,9 +548,9 @@ class _SwitchRoleScreenState extends State<SwitchRoleScreen> {
                   child: Text(
                     'Current Role: $currentRoleLabel',
                     style: const TextStyle(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.primary,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.primaryDark,
                     ),
                   ),
                 ),
@@ -396,125 +562,316 @@ class _SwitchRoleScreenState extends State<SwitchRoleScreen> {
     );
   }
 
+  List<_RoleFeatureChip> _featuresForRole(AppRole role) {
+    switch (role) {
+      case AppRole.chef:
+        return const [
+          _RoleFeatureChip(
+            icon: Icons.tv_rounded,
+            label: 'View Orders',
+          ),
+          _RoleFeatureChip(
+            icon: Icons.timer_outlined,
+            label: 'Manage Kitchen',
+          ),
+        ];
+      case AppRole.posOperator:
+        return const [
+          _RoleFeatureChip(
+            icon: Icons.table_restaurant_outlined,
+            label: 'Manage Tables',
+          ),
+          _RoleFeatureChip(
+            icon: Icons.credit_card_rounded,
+            label: 'Billing & Payments',
+          ),
+        ];
+      case AppRole.waiter:
+        return const [
+          _RoleFeatureChip(
+            icon: Icons.table_restaurant_outlined,
+            label: 'Take Orders',
+          ),
+          _RoleFeatureChip(
+            icon: Icons.room_service_outlined,
+            label: 'Serve Guests',
+          ),
+        ];
+    }
+  }
+
+  Color _tileBgForRole(AppRole role) {
+    switch (role) {
+      case AppRole.chef:
+        return AppColors.accent.withValues(alpha: 0.1);
+      case AppRole.posOperator:
+        return AppColors.primary.withValues(alpha: 0.1);
+      case AppRole.waiter:
+        return AppColors.info.withValues(alpha: 0.1);
+    }
+  }
+
+  Color _tileIconColorForRole(AppRole role) {
+    switch (role) {
+      case AppRole.chef:
+        return AppColors.accent;
+      case AppRole.posOperator:
+        return AppColors.primary;
+      case AppRole.waiter:
+        return AppColors.info;
+    }
+  }
+
   Widget _buildRoleOptionCard({
     required EligibleRoleOption option,
     required bool isSelected,
     required bool isActive,
     VoidCallback? onTap,
   }) {
-    final borderColor =
-        isSelected
-            ? AppColors.primary
-            : (isActive
-                ? AppColors.success.withValues(alpha: 0.45)
-                : AppColors.border);
+    final features = _featuresForRole(option.role);
+    final tileBg = _tileBgForRole(option.role);
+    final tileIconColor = _tileIconColorForRole(option.role);
 
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(14),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
+    return Container(
+      decoration: BoxDecoration(
+        color: AppColors.surface,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: isSelected ? AppColors.primary : AppColors.border,
+          width: isSelected ? 1.8 : 1.0,
+        ),
+        boxShadow: [
+          BoxShadow(
             color:
                 isSelected
-                    ? AppColors.primary.withValues(alpha: 0.06)
-                    : AppColors.surface,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: borderColor,
-              width: isSelected ? 1.8 : 1.0,
-            ),
+                    ? AppColors.primary.withValues(alpha: 0.1)
+                    : AppColors.cardShadow,
+            blurRadius: isSelected ? 14 : 8,
+            offset: const Offset(0, 4),
           ),
-          child: Row(
-            children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color:
-                      isSelected
-                          ? AppColors.primary.withValues(alpha: 0.14)
-                          : AppColors.cardBackground,
-                  borderRadius: BorderRadius.circular(12),
+        ],
+      ),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(20),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(20),
+          child: Padding(
+            padding: const EdgeInsets.all(15),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Container(
+                  width: 56,
+                  height: 56,
+                  decoration: BoxDecoration(
+                    color: tileBg,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Icon(
+                    option.role.icon,
+                    color: tileIconColor,
+                    size: 27,
+                  ),
                 ),
-                child: Icon(
-                  option.role.icon,
-                  color:
-                      isSelected ? AppColors.primary : AppColors.textSecondary,
-                  size: 22,
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            option.displayLabel,
-                            style: TextStyle(
-                              fontSize: 14.5,
-                              fontWeight: FontWeight.w700,
-                              color:
-                                  isSelected
-                                      ? AppColors.primary
-                                      : AppColors.textPrimary,
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              option.displayLabel,
+                              style: const TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w800,
+                                color: AppColors.textPrimary,
+                                letterSpacing: -0.2,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                           ),
-                        ),
-                        if (isActive) ...[
-                          const SizedBox(width: 8),
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: AppColors.success.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                            child: const Text(
-                              'Active',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.success,
+                          if (isActive) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 9,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.success.withValues(
+                                  alpha: 0.14,
+                                ),
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: const Text(
+                                'Active',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.success,
+                                ),
                               ),
                             ),
-                          ),
+                          ],
                         ],
-                      ],
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      option.role.subtitle,
-                      style: const TextStyle(
-                        fontSize: 12.5,
-                        color: AppColors.textSecondary,
                       ),
-                    ),
-                  ],
+                      const SizedBox(height: 3),
+                      Text(
+                        option.role.subtitle,
+                        style: const TextStyle(
+                          fontSize: 12.8,
+                          fontWeight: FontWeight.w500,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 9),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children:
+                            features.map((f) {
+                              return Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color:
+                                      isSelected
+                                          ? AppColors.primary.withValues(
+                                            alpha: 0.08,
+                                          )
+                                          : AppColors.backgroundStart,
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      f.icon,
+                                      size: 12.5,
+                                      color: AppColors.textPrimary,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      f.label,
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.textPrimary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              );
+                            }).toList(),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(width: 10),
-              Icon(
-                isSelected
-                    ? Icons.radio_button_checked_rounded
-                    : Icons.radio_button_off_rounded,
-                color: isSelected ? AppColors.primary : AppColors.textHint,
-                size: 22,
-              ),
-            ],
+                const SizedBox(width: 10),
+                _buildRadioIndicator(isSelected),
+              ],
+            ),
           ),
         ),
       ),
     );
   }
+
+  Widget _buildRadioIndicator(bool isSelected) {
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      width: 24,
+      height: 24,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        border: Border.all(
+          color: isSelected ? AppColors.primary : AppColors.textHint,
+          width: isSelected ? 2.2 : 1.8,
+        ),
+      ),
+      child:
+          isSelected
+              ? Center(
+                child: Container(
+                  width: 12,
+                  height: 12,
+                  decoration: const BoxDecoration(
+                    color: AppColors.primary,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+              )
+              : null,
+    );
+  }
+}
+
+class _RoleFeatureChip {
+  final IconData icon;
+  final String label;
+
+  const _RoleFeatureChip({required this.icon, required this.label});
+}
+
+class _TopHeroWavePainter extends CustomPainter {
+  const _TopHeroWavePainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path =
+        Path()
+          ..moveTo(size.width * 0.36, size.height)
+          ..quadraticBezierTo(
+            size.width * 0.56,
+            size.height * 0.48,
+            size.width * 0.74,
+            size.height * 0.28,
+          )
+          ..quadraticBezierTo(
+            size.width * 0.9,
+            size.height * 0.08,
+            size.width,
+            size.height * 0.16,
+          )
+          ..lineTo(size.width, size.height)
+          ..close();
+
+    final upperBlob =
+        Path()
+          ..moveTo(size.width * 0.54, 0)
+          ..lineTo(size.width, 0)
+          ..lineTo(size.width, size.height * 0.72)
+          ..quadraticBezierTo(
+            size.width * 0.82,
+            size.height * 0.96,
+            size.width * 0.62,
+            size.height * 0.58,
+          )
+          ..quadraticBezierTo(
+            size.width * 0.45,
+            size.height * 0.24,
+            size.width * 0.54,
+            0,
+          )
+          ..close();
+
+    canvas.drawPath(
+      upperBlob,
+      Paint()..color = AppColors.primaryLight.withValues(alpha: 0.14),
+    );
+    canvas.drawPath(
+      path,
+      Paint()..color = AppColors.primary.withValues(alpha: 0.06),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

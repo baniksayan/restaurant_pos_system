@@ -117,7 +117,8 @@ class MenuGrid extends StatelessWidget {
         if (filteredItems.isEmpty) {
           final String emptyDescription;
           if (menuProvider.apiMenuItems.isEmpty) {
-            emptyDescription = 'No menu items are currently available for this outlet.';
+            emptyDescription =
+                'No menu items are currently available for this outlet.';
           } else if (menuProvider.searchQuery.isNotEmpty) {
             emptyDescription =
                 'No menu items match "${menuProvider.searchQuery}". Try adjusting your filters or search.';

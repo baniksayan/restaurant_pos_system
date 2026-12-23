@@ -263,11 +263,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
         HiveService.isOrderSettled(widget.order.orderId)) {
       return true;
     }
-    if (_bills.isNotEmpty &&
-        _bills.every(
-          (b) =>
-              b.isPaid == 2 || b.paymentStatus.trim().toLowerCase() == 'paid',
-        )) {
+    if (_bills.isNotEmpty && _bills.every((b) => b.isFullyPaid)) {
       return true;
     }
     final allPayments =
@@ -283,7 +279,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
           0.0,
           (sum, p) => sum + p.paymentAmount,
         );
-        if (totalPaid >= (payable - 0.5)) {
+        if (CurrencyConstants.isAmountSettled(total: payable, paid: totalPaid)) {
           return true;
         }
       }
@@ -295,6 +291,26 @@ class _OrderDetailViewState extends State<OrderDetailView>
       return true;
     }
     return false;
+  }
+
+  double get _totalPaidAmount {
+    final allPayments =
+        _paymentDetails.isNotEmpty
+            ? _paymentDetails
+            : (_billDetails?.paymentDetail ?? const <PaymentDetail>[]);
+    if (allPayments.isNotEmpty) {
+      return allPayments.fold<double>(0.0, (sum, p) => sum + p.paymentAmount);
+    }
+    if (_bills.isNotEmpty) {
+      return _bills.fold<double>(0.0, (sum, b) => sum + b.effectivePaidAmount);
+    }
+    return 0.0;
+  }
+
+  bool get _isPartiallyPaid {
+    if (!_isActuallyBilled || _isActuallyPaid) return false;
+    if (_bills.any((b) => b.isPartiallyPaid)) return true;
+    return _totalPaidAmount > 0.004;
   }
 
   String? get _channelName {
@@ -1346,18 +1362,28 @@ class _OrderDetailViewState extends State<OrderDetailView>
 
   Widget _buildBillingStatusCard() {
     final bool isPaid = _isActuallyBilled && _isActuallyPaid;
-    final bool isUnpaidBill = _isActuallyBilled && !_isActuallyPaid;
+    final bool isPartiallyPaid = _isActuallyBilled && _isPartiallyPaid;
+    final bool isUnpaidBill =
+        _isActuallyBilled && !_isActuallyPaid && !isPartiallyPaid;
+    final double payable =
+        _billDetails?.billHeadDt.effectivePayableAmount ??
+        widget.order.totalAmount;
+    final double paidAmount = _totalPaidAmount;
+    final double dueAmount =
+        (payable - paidAmount) > 0 ? (payable - paidAmount) : 0.0;
 
     final Color statusTone =
         isPaid
             ? const Color(0xFF10B981)
-            : isUnpaidBill
+            : (isPartiallyPaid || isUnpaidBill)
             ? const Color(0xFFF59E0B)
             : const Color(0xFF6B7280);
 
     final String statusBadgeText =
         isPaid
             ? 'PAID · TRANSACTION SETTLED'
+            : isPartiallyPaid
+            ? 'PARTIALLY PAID · ${dueAmount.toCurrency()} DUE'
             : isUnpaidBill
             ? 'BILLED · PAYMENT PENDING'
             : 'NOT BILLED · BILL GENERATION PENDING';
@@ -1365,6 +1391,8 @@ class _OrderDetailViewState extends State<OrderDetailView>
     final IconData statusIcon =
         isPaid
             ? Icons.check_circle_outline_rounded
+            : isPartiallyPaid
+            ? Icons.timelapse_rounded
             : isUnpaidBill
             ? Icons.pending_actions_rounded
             : Icons.receipt_long_outlined;
@@ -1429,7 +1457,15 @@ class _OrderDetailViewState extends State<OrderDetailView>
             _isActuallyBilled ? (_billNo ?? 'Generated') : 'Not Generated Yet',
             isHighlighted: _isActuallyBilled,
           ),
-          _buildPaymentModesRow(isPaid, isUnpaidBill),
+          _buildPaymentModesRow(isPaid || isPartiallyPaid, isUnpaidBill),
+          if (isPartiallyPaid) ...[
+            _buildInfoRow('Paid Amount', paidAmount.toCurrency()),
+            _buildInfoRow(
+              'Balance Due',
+              dueAmount.toCurrency(),
+              isHighlighted: true,
+            ),
+          ],
           _buildInfoRow('Billing Date', _createdOnString),
         ],
       ),
@@ -2809,13 +2845,13 @@ class _OrderDetailViewState extends State<OrderDetailView>
   // Navigation & Business Logic
   // ────────────────────────────────────────────────────────────────────────────
 
-  void _navigateToPaymentWithBillId() {
+  Future<void> _navigateToPaymentWithBillId() async {
     if (_billId == null) {
       AppSnackBar.showError(context, AppStrings.orders.billIdNotAvailable);
       return;
     }
 
-    Navigator.push(
+    await Navigator.push(
       context,
       MaterialPageRoute(
         builder:
@@ -2837,6 +2873,9 @@ class _OrderDetailViewState extends State<OrderDetailView>
             ),
       ),
     );
+    if (mounted) {
+      _loadOrderDetail();
+    }
   }
 
   void _navigateToCart() async {

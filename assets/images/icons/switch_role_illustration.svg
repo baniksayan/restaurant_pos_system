@@ -1,0 +1,79 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="680" viewBox="110 130 980 680">
+  <defs>
+    <linearGradient id="chefGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#818CF8"/>
+      <stop offset="1" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="posGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6366F1"/>
+      <stop offset="1" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="arrowGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#818CF8"/>
+      <stop offset="1" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="chefWhite" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#F1F5F9"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="170%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="18" result="blur"/>
+      <feOffset dy="18" result="offset"/>
+      <feColorMatrix in="offset" type="matrix"
+        values="0 0 0 0 0.31  0 0 0 0 0.27  0 0 0 0 0.90  0 0 0 0.22 0" result="shadow"/>
+      <feMerge><feMergeNode in="shadow"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <!-- Decorative sparkle accents -->
+  <g fill="#F59E0B">
+    <path d="M170 390 C179 415 184 420 210 429 C184 438 179 444 170 470 C161 444 156 438 130 429 C156 420 161 415 170 390Z"/>
+    <path d="M1030 180 C1037 201 1042 206 1063 213 C1042 220 1037 225 1030 246 C1023 225 1018 220 997 213 C1018 206 1023 201 1030 180Z"/>
+  </g>
+
+  <!-- Chef tile -->
+  <g transform="rotate(-7 390 365)" filter="url(#shadow)">
+    <rect x="230" y="220" width="390" height="390" rx="62" fill="url(#chefGrad)"/>
+    <rect x="244" y="234" width="362" height="362" rx="52" fill="none" stroke="#FFFFFF" stroke-opacity=".16" stroke-width="3"/>
+    <g transform="translate(0 2)" fill="url(#chefWhite)">
+      <path d="M365 397
+        C331 395 309 372 309 342
+        C309 313 331 289 360 286
+        C369 255 397 234 430 238
+        C457 241 478 259 486 284
+        C516 284 540 308 540 338
+        C540 368 516 392 486 392
+        L486 444 L365 444Z"/>
+      <path d="M365 458 L486 458 L486 483 Q486 496 473 496 L378 496 Q365 496 365 483Z"/>
+    </g>
+  </g>
+
+  <!-- POS tile -->
+  <g transform="rotate(9 835 535)" filter="url(#shadow)">
+    <rect x="650" y="340" width="390" height="390" rx="62" fill="url(#posGrad)"/>
+    <rect x="664" y="354" width="362" height="362" rx="52" fill="none" stroke="#FFFFFF" stroke-opacity=".16" stroke-width="3"/>
+    <g transform="translate(0 0)" fill="none" stroke="url(#chefWhite)" stroke-width="18" stroke-linejoin="round" stroke-linecap="round">
+      <rect x="790" y="432" width="120" height="42" rx="7"/>
+      <path d="M770 505 L930 505 L958 600 Q961 615 944 615 L756 615 Q739 615 742 600Z" fill="url(#chefWhite)" stroke="none"/>
+      <g fill="#6366F1" stroke="none">
+        <rect x="794" y="525" width="18" height="18" rx="4"/>
+        <rect x="829" y="525" width="18" height="18" rx="4"/>
+        <rect x="864" y="525" width="18" height="18" rx="4"/>
+        <rect x="899" y="525" width="18" height="18" rx="4"/>
+        <rect x="794" y="558" width="18" height="18" rx="4"/>
+        <rect x="829" y="558" width="18" height="18" rx="4"/>
+        <rect x="864" y="558" width="18" height="18" rx="4"/>
+        <rect x="899" y="558" width="18" height="18" rx="4"/>
+      </g>
+      <path d="M770 634 L930 634" stroke-width="20"/>
+    </g>
+  </g>
+
+  <!-- Top curved switch arrow -->
+  <path d="M615 210 C680 150 778 157 845 230" fill="none" stroke="url(#arrowGrad)" stroke-width="25" stroke-linecap="round"/>
+  <path d="M821 178 L852 236 L790 241" fill="none" stroke="#4F46E5" stroke-width="25" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Bottom curved switch arrow -->
+  <path d="M590 720 C525 790 425 788 360 722" fill="none" stroke="url(#arrowGrad)" stroke-width="25" stroke-linecap="round"/>
+  <path d="M385 776 L353 716 L414 710" fill="none" stroke="#4F46E5" stroke-width="25" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

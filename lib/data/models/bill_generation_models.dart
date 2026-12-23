@@ -162,7 +162,7 @@ class CreateBillRequest {
   final String customerFirstName;
   final String customerLastName;
   final String contactNo;
-  final String paidAmount;
+  final double paidAmount;
   final int paymentModeId;
   final int discountPercBillHd;
   final String customerIdUI;
@@ -228,7 +228,8 @@ class PaymentDetail {
   /// Payment row status written to Payment.Status. The server flattens each
   /// entry to "amount#refId#modeId#cardNo#status#returnAmt" before calling
   /// SP_SavePayment, so omitting this left every row stored with the default
-  /// 0. 2 = settled, which is what the billing counter client sends.
+  /// 0. Restored to 2 (settled) to match the live backend / billing counter
+  /// client (even though POS_App_API_Reference.pdf lists 1 = paid).
   static const int statusSettled = 2;
 
   final double paymentAmount;

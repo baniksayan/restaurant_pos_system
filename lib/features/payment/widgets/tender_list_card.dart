@@ -3,6 +3,8 @@ import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/core/constants/app_radius.dart';
 import 'package:restaurant_pos_system/core/constants/app_spacing.dart';
 import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
+import 'package:restaurant_pos_system/data/models/bill_details_response.dart'
+    as bill_details;
 import 'package:restaurant_pos_system/shared/widgets/cards/app_card.dart';
 import '../models/tender_line.dart';
 
@@ -10,6 +12,7 @@ class TenderListCard extends StatelessWidget {
   final List<TenderLine> tenders;
   final double billTotal;
   final double previouslyPaid;
+  final List<bill_details.PaymentDetail> previousPayments;
   final ValueChanged<int>? onRemove;
   final VoidCallback? onAddAnotherPayment;
   final bool isFullySettled;
@@ -19,13 +22,17 @@ class TenderListCard extends StatelessWidget {
     required this.tenders,
     required this.billTotal,
     required this.previouslyPaid,
+    this.previousPayments = const [],
     this.onRemove,
     this.onAddAnotherPayment,
     this.isFullySettled = false,
   });
 
   int get totalCount =>
-      tenders.length + (previouslyPaid > 0.004 ? 1 : 0);
+      tenders.length +
+      (previousPayments.isNotEmpty
+          ? previousPayments.length
+          : (previouslyPaid > 0.004 ? 1 : 0));
 
   @override
   Widget build(BuildContext context) {
@@ -51,8 +58,14 @@ class TenderListCard extends StatelessWidget {
           // Payments List
           Column(
             children: [
-              // Previously Paid Row (if any)
-              if (previouslyPaid > 0.004)
+              // Previously Paid Rows (individual records when available)
+              if (previousPayments.isNotEmpty)
+                for (final row in previousPayments)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _buildRecordedPaymentTile(row),
+                  )
+              else if (previouslyPaid > 0.004)
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: _buildPaymentTile(
@@ -188,6 +201,47 @@ class TenderListCard extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+
+  Widget _buildRecordedPaymentTile(bill_details.PaymentDetail row) {
+    final mode = row.paymentMode.trim();
+    final lower = mode.toLowerCase();
+    final (icon, iconBgColor, iconColor) = switch (lower) {
+      'cash' => (
+          Icons.payments_rounded,
+          const Color(0xFFDCFCE7),
+          const Color(0xFF16A34A),
+        ),
+      'upi' => (
+          Icons.qr_code_2_rounded,
+          const Color(0xFFF3E8FF),
+          const Color(0xFF9333EA),
+        ),
+      'card' => (
+          Icons.credit_card_rounded,
+          const Color(0xFFDBEAFE),
+          const Color(0xFF2563EB),
+        ),
+      _ => (
+          Icons.check_circle_outline_rounded,
+          const Color(0xFFDCFCE7),
+          const Color(0xFF16A34A),
+        ),
+    };
+    final subtitle = row.refId.isNotEmpty
+        ? 'Settled Earlier • Ref: ${row.refId}'
+        : 'Settled Earlier';
+    return _buildPaymentTile(
+      method: mode.isNotEmpty ? mode : 'Previous Payment',
+      timestamp: subtitle,
+      amount: row.paymentAmount,
+      returnChange:
+          row.returnAmt > 0.004 ? row.returnAmt.toCurrency() : null,
+      icon: icon,
+      iconBgColor: iconBgColor,
+      iconColor: iconColor,
+      canRemove: false,
     );
   }
 

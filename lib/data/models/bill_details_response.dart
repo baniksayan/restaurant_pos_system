@@ -1,3 +1,4 @@
+import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
 import 'package:restaurant_pos_system/core/utils/date_time_formatter.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
 
@@ -23,6 +24,16 @@ Map<String, dynamic> _extractJsonMap(dynamic raw) {
     return Map<String, dynamic>.from(raw.first as Map);
   }
   return <String, dynamic>{};
+}
+
+List<Map<String, dynamic>> _extractJsonList(dynamic raw) {
+  if (raw is List) {
+    return raw
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
+  }
+  return const <Map<String, dynamic>>[];
 }
 
 class BillDetailsResponse {
@@ -92,40 +103,35 @@ class BillDetailsData {
 
   /// Total amount collected across all payments recorded for this bill
   double get totalPaidAmount {
-    return paymentDetail.fold(0.0, (sum, p) => sum + p.paymentAmount);
+    final rowsTotal = paymentDetail.fold(0.0, (sum, p) => sum + p.paymentAmount);
+    if (rowsTotal > 0.004) return rowsTotal;
+    if (billHeadDt.paidAmount > 0.004) return billHeadDt.paidAmount;
+    return 0.0;
   }
 
   /// Whether this bill is fully settled based on recorded payment rows
   bool get isPaidInFull {
     final payable = billHeadDt.effectivePayableAmount;
-    if (payable <= 0.004) return false;
-    return totalPaidAmount >= (payable - 0.004);
+    return CurrencyConstants.isAmountSettled(
+      total: payable,
+      paid: totalPaidAmount,
+    );
   }
 
   factory BillDetailsData.fromJson(Map<String, dynamic> json) {
     return BillDetailsData(
       companyDt: CompanyDetails.fromJson(_extractJsonMap(json['companyDt'])),
       billHeadDt: BillHeadDetails.fromJson(_extractJsonMap(json['billHeadDt'])),
-      orderChanelDt:
-          (json['orderChanelDt'] as List<dynamic>?)
-              ?.map((item) => OrderChannelDetails.fromJson(item))
-              .toList() ??
-          [],
-      taxInf:
-          (json['taxInf'] as List<dynamic>?)
-              ?.map((item) => TaxInfo.fromJson(item))
-              .toList() ??
-          [],
-      billOrderDt:
-          (json['billOrderDt'] as List<dynamic>?)
-              ?.map((item) => BillOrderDetails.fromJson(item))
-              .toList() ??
-          [],
-      paymentDetail:
-          (json['paymentDetail'] as List<dynamic>?)
-              ?.map((item) => PaymentDetail.fromJson(item))
-              .toList() ??
-          [],
+      orderChanelDt: _extractJsonList(json['orderChanelDt'])
+          .map(OrderChannelDetails.fromJson)
+          .toList(),
+      taxInf: _extractJsonList(json['taxInf']).map(TaxInfo.fromJson).toList(),
+      billOrderDt: _extractJsonList(json['billOrderDt'])
+          .map(BillOrderDetails.fromJson)
+          .toList(),
+      paymentDetail: _extractJsonList(
+        json['paymentDetail'] ?? json['paymentDetails'] ?? json['payments'],
+      ).map(PaymentDetail.fromJson).toList(),
     );
   }
 
@@ -200,6 +206,8 @@ class BillHeadDetails {
   final String custMobNo;
   final double returnToCustomer;
   final String outletAddress;
+  final double paidAmount;
+  final double balanceAmount;
 
   BillHeadDetails({
     required this.billNo,
@@ -216,6 +224,8 @@ class BillHeadDetails {
     required this.custMobNo,
     required this.returnToCustomer,
     required this.outletAddress,
+    this.paidAmount = 0.0,
+    this.balanceAmount = 0.0,
   });
 
   DateTime? get parsedBillDate => DateTimeFormatter.parseDateTime(billDate);
@@ -330,6 +340,20 @@ class BillHeadDetails {
       custMobNo: (json['custMobNo'] ?? '').toString(),
       returnToCustomer: _safeToDouble(json['returnToCustomer']),
       outletAddress: (json['outletAddress'] ?? '').toString(),
+      paidAmount: _firstPositiveDouble(json, [
+        'paidAmount',
+        'amountPaid',
+        'totalPaid',
+        'paidAmt',
+        'collectedAmount',
+      ]),
+      balanceAmount: _firstPositiveDouble(json, [
+        'balanceAmount',
+        'balAmount',
+        'dueAmount',
+        'pendingAmount',
+        'remainingAmount',
+      ]),
     );
   }
 
@@ -496,11 +520,13 @@ class PaymentDetail {
   final String paymentMode;
   final double paymentAmount;
   final double returnAmt;
+  final String refId;
 
   PaymentDetail({
     this.paymentMode = '',
     this.paymentAmount = 0,
     this.returnAmt = 0,
+    this.refId = '',
   });
 
   factory PaymentDetail.fromJson(Map<String, dynamic> json) {
@@ -525,10 +551,22 @@ class PaymentDetail {
         };
       }
     }
+    final rawRef =
+        (json['refId'] ?? json['referenceId'] ?? json['transactionId'] ?? '')
+            .toString()
+            .trim();
     return PaymentDetail(
       paymentMode: rawMode,
-      paymentAmount: _safeToDouble(json['paymentAmount'] ?? json['amount'] ?? json['amt']),
+      paymentAmount: _safeToDouble(
+        json['paymentAmount'] ??
+            json['paymentAmt'] ??
+            json['paidAmount'] ??
+            json['paidAmt'] ??
+            json['amount'] ??
+            json['amt'],
+      ),
       returnAmt: _safeToDouble(json['returnAmt'] ?? json['change'] ?? json['returnAmount']),
+      refId: rawRef.toLowerCase() == 'null' ? '' : rawRef,
     );
   }
 
@@ -537,6 +575,7 @@ class PaymentDetail {
       'paymentMode': paymentMode,
       'paymentAmount': paymentAmount,
       'returnAmt': returnAmt,
+      if (refId.isNotEmpty) 'refId': refId,
     };
   }
 }

@@ -220,7 +220,7 @@ class _CombinedBillingDialogState extends State<CombinedBillingDialog> {
         customerFirstName: firstName,
         customerLastName: lastName,
         contactNo: phone,
-        paidAmount: paidAmount.toStringAsFixed(2),
+        paidAmount: double.parse(paidAmount.toStringAsFixed(2)),
         paymentModeId: paymentModeId,
         discountPercBillHd: _discountPercent,
         customerIdUI: customerId,

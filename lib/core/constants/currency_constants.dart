@@ -59,6 +59,16 @@ class CurrencyConstants {
     return (remPaise >= 50 ? whole + 1 : whole).toDouble();
   }
 
+  /// Whether [paid] settles [total] in full, accounting for floating-point
+  /// epsilon (`0.004`) and the whole-unit cash/UPI round-off rule
+  /// (e.g. a ₹165.40 bill settled with ₹165.00).
+  static bool isAmountSettled({required double total, required double paid}) {
+    if (total <= 0.004) return false;
+    if (paid >= total - 0.004) return true;
+    final rounded = roundCashAmount(total);
+    return rounded > 0 && paid >= rounded - 0.004;
+  }
+
   /// Formats any numeric amount into standard localized currency string.
   ///
   /// Examples (with default Indian style):
