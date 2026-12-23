@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="288" height="424" viewBox="96 28 288 424">
+  <defs>
+    <linearGradient id="frame" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6366F1"/>
+      <stop offset="1" stop-color="#4F46E5"/>
+    </linearGradient>
+  </defs>
+  <g transform="rotate(-17 240 240)">
+    <!-- Outer handset frame -->
+    <rect x="169" y="65" width="142" height="350" rx="38"
+          fill="none" stroke="url(#frame)" stroke-width="26"
+          stroke-linejoin="round"/>
+    <!-- Inner screen -->
+    <path d="M192 94 Q192 86 201 86 L279 86 Q288 86 288 95
+             L288 364 Q288 373 279 373 L201 373 Q192 373 192 364Z"
+          fill="none" stroke="#F1F5F9" stroke-width="4" opacity=".55"/>
+    <!-- Earpiece -->
+    <path d="M218 82 Q240 77 262 82" fill="none"
+          stroke="#4F46E5" stroke-width="10" stroke-linecap="round"/>
+    <!-- Home button -->
+    <ellipse cx="240" cy="391" rx="16" ry="7" fill="#4F46E5"/>
+  </g>
+</svg>

@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="380" viewBox="0 0 960 380">
+  <defs>
+    <linearGradient id="cloth" x1="0" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.55" stop-color="#F8FAFC"/>
+      <stop offset="1" stop-color="#E2E8F0"/>
+    </linearGradient>
+    <linearGradient id="chair" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#818CF8"/>
+      <stop offset="1" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0EA5E9" stop-opacity=".26"/>
+      <stop offset="1" stop-color="#818CF8" stop-opacity=".42"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Soft brand backdrop; transparent outside the artwork -->
+  <path d="M164 243 C132 194 168 128 225 104 C239 57 302 37 358 57
+           C407 73 430 52 470 39 C520 21 562 46 587 70
+           C634 26 716 18 766 65 C812 108 793 157 782 194
+           C811 235 779 293 724 309 C658 328 590 305 535 319
+           C457 338 382 315 323 320 C251 326 184 301 164 243Z"
+        fill="#818CF8" opacity=".15"/>
+  <path d="M214 285 C291 308 384 302 471 307 C576 312 670 300 748 281"
+        fill="none" stroke="#818CF8" stroke-width="8" stroke-linecap="round" opacity=".18"/>
+
+  <!-- Warm brand accent rays -->
+  <g stroke="#F97316" stroke-width="9" stroke-linecap="round">
+    <path d="M246 74 L229 54"/>
+    <path d="M291 55 L286 30"/>
+    <path d="M258 104 L232 107"/>
+  </g>
+
+  <!-- Ground shadow (layered ellipses avoid flutter_svg filter warnings) -->
+  <ellipse cx="480" cy="350" rx="272" ry="15" fill="#4F46E5" opacity=".06"/>
+  <ellipse cx="480" cy="350" rx="228" ry="10" fill="#4F46E5" opacity=".10"/>
+
+  <!-- Left chair -->
+  <g>
+    <path d="M265 168 C250 143 260 115 291 107 C319 100 348 111 358 135
+             L368 222 C371 245 357 260 333 261 L297 257 C279 254 270 242 269 222Z"
+          fill="url(#chair)"/>
+    <path d="M279 236 Q319 255 360 237 L357 256 Q320 278 283 256Z" fill="#4F46E5"/>
+    <path d="M291 253 L272 350" stroke="#0F172A" stroke-width="9" stroke-linecap="round"/>
+    <path d="M345 257 L347 350" stroke="#0F172A" stroke-width="9" stroke-linecap="round"/>
+    <path d="M356 250 L381 348" stroke="#0F172A" stroke-width="9" stroke-linecap="round"/>
+  </g>
+
+  <!-- Right chair -->
+  <g>
+    <path d="M602 137 C611 112 638 101 667 107 C699 113 711 139 700 169
+             L684 225 C678 248 663 260 640 257 L607 251 C585 247 578 230 585 209Z"
+          fill="url(#chair)"/>
+    <path d="M590 236 Q634 256 678 236 L674 257 Q637 276 598 256Z" fill="#4F46E5"/>
+    <path d="M603 251 L590 350" stroke="#0F172A" stroke-width="9" stroke-linecap="round"/>
+    <path d="M654 256 L654 350" stroke="#0F172A" stroke-width="9" stroke-linecap="round"/>
+    <path d="M681 246 L704 350" stroke="#0F172A" stroke-width="9" stroke-linecap="round"/>
+  </g>
+
+  <!-- Table pedestal -->
+  <path d="M457 257 L503 257 L503 336 Q480 346 457 336Z" fill="#6366F1"/>
+  <path d="M420 338 Q480 326 540 338 Q526 353 480 354 Q434 353 420 338Z" fill="#4F46E5"/>
+  <path d="M433 340 Q480 347 527 340" fill="none" stroke="#818CF8" stroke-width="4" stroke-linecap="round" opacity=".7"/>
+
+  <!-- Table top -->
+  <ellipse cx="480" cy="176" rx="158" ry="25" fill="#FFFFFF"/>
+  <path d="M322 176 C337 187 353 197 373 201 C433 214 531 214 588 201
+           C610 196 625 186 638 176 L650 247
+           C642 272 610 284 574 291
+           C514 303 443 303 384 291
+           C347 284 320 270 313 247Z"
+        fill="url(#cloth)"/>
+  <path d="M322 178 C338 188 351 194 374 199 C435 212 528 212 587 199
+           C610 194 624 187 638 178"
+        fill="none" stroke="#E2E8F0" stroke-width="4"/>
+  <!-- Draped folds -->
+  <g fill="none" stroke="#818CF8" stroke-width="6" stroke-linecap="round" opacity=".26">
+    <path d="M365 207 Q361 244 348 279"/>
+    <path d="M420 211 Q414 253 407 292"/>
+    <path d="M480 213 Q480 257 480 299"/>
+    <path d="M541 210 Q546 255 555 291"/>
+    <path d="M596 203 Q606 245 619 276"/>
+  </g>
+  <path d="M323 247 Q342 267 375 275" fill="none" stroke="#FFFFFF" stroke-width="5" opacity=".75" stroke-linecap="round"/>
+  <path d="M637 245 Q621 268 590 278" fill="none" stroke="#818CF8" stroke-width="5" opacity=".32" stroke-linecap="round"/>
+
+  <!-- Vase -->
+  <path d="M473 124 C474 139 468 151 463 163 C458 177 465 185 480 186
+           C495 185 502 177 497 163 C492 151 486 139 487 124Z"
+        fill="url(#glass)" stroke="#818CF8" stroke-width="3"/>
+  <ellipse cx="480" cy="125" rx="8" ry="3.5" fill="#0EA5E9" opacity=".55"/>
+  <path d="M472 164 Q480 171 489 164" fill="none" stroke="#FFFFFF" stroke-width="3" opacity=".75"/>
+
+  <!-- Stems and leaves -->
+  <g fill="none" stroke="#10B981" stroke-width="4" stroke-linecap="round">
+    <path d="M480 127 Q477 91 458 70"/>
+    <path d="M481 127 Q485 89 503 68"/>
+    <path d="M481 126 Q482 89 482 61"/>
+    <path d="M476 111 Q456 103 449 91"/>
+    <path d="M486 108 Q505 101 514 87"/>
+  </g>
+  <g fill="#10B981" opacity=".82">
+    <path d="M461 106 Q443 91 447 81 Q465 83 469 101Z"/>
+    <path d="M497 105 Q514 89 522 94 Q518 111 500 113Z"/>
+    <path d="M477 91 Q464 77 469 67 Q484 72 483 88Z"/>
+    <path d="M488 91 Q495 73 506 73 Q507 89 490 98Z"/>
+  </g>
+
+  <!-- Flowers -->
+  <g>
+    <g fill="#EF4444" opacity=".68">
+      <ellipse cx="451" cy="62" rx="12" ry="17" transform="rotate(-35 451 62)"/>
+      <ellipse cx="469" cy="57" rx="12" ry="16" transform="rotate(20 469 57)"/>
+      <ellipse cx="460" cy="76" rx="12" ry="15" transform="rotate(5 460 76)"/>
+      <ellipse cx="505" cy="61" rx="12" ry="17" transform="rotate(35 505 61)"/>
+      <ellipse cx="522" cy="58" rx="12" ry="15" transform="rotate(-20 522 58)"/>
+      <ellipse cx="514" cy="77" rx="12" ry="15" transform="rotate(-5 514 77)"/>
+      <ellipse cx="483" cy="45" rx="11" ry="15"/>
+      <ellipse cx="484" cy="64" rx="12" ry="15"/>
+    </g>
+    <g fill="#FFFFFF" opacity=".42">
+      <circle cx="451" cy="62" r="5"/>
+      <circle cx="469" cy="57" r="5"/>
+      <circle cx="460" cy="76" r="5"/>
+      <circle cx="505" cy="61" r="5"/>
+      <circle cx="522" cy="58" r="5"/>
+      <circle cx="514" cy="77" r="5"/>
+      <circle cx="483" cy="45" r="5"/>
+      <circle cx="484" cy="64" r="5"/>
+    </g>
+    <g fill="#F59E0B">
+      <circle cx="460" cy="63" r="3.5"/>
+      <circle cx="514" cy="63" r="3.5"/>
+      <circle cx="483" cy="54" r="3.5"/>
+    </g>
+  </g>
+</svg>

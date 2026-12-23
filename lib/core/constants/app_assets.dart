@@ -20,6 +20,12 @@ class AppAssets {
       'assets/images/icons/whizeats_running_order_illustration.svg';
   static const String switchRoleIllustration =
       'assets/images/icons/switch_role_illustration.svg';
+  static const String tableIllustration =
+      'assets/images/icons/whizeats_table_illustration.svg';
+  static const String customerMobileIllustration =
+      'assets/images/icons/whizeats_customer_mobile_illustration.svg';
+  static const String mobilePhoneIcon =
+      'assets/images/icons/whizeats_mobile_phone_icon.svg';
 
   // Analytics & Media
   static const String analyticsFood =

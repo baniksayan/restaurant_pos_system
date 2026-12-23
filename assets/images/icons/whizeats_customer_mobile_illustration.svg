@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="420" viewBox="0 0 880 420">
+  <defs>
+    <linearGradient id="phoneBody" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8B5CF6"/>
+      <stop offset="1" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="leaf" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#818CF8"/>
+      <stop offset="1" stop-color="#6366F1"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#F1F5F9"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Soft brand backdrop -->
+  <path d="M141 260 C113 213 149 155 205 140 C215 90 272 68 321 94
+           C367 118 386 87 423 76 C477 59 521 91 538 123
+           C585 86 652 91 684 133 C717 176 694 208 683 238
+           C720 281 692 333 637 345 C573 359 521 334 462 351
+           C390 372 329 344 272 351 C209 359 158 324 141 260Z"
+        fill="#818CF8" opacity=".16"/>
+
+  <!-- Soft ground shadow (layered ellipses avoid flutter_svg filter warnings) -->
+  <ellipse cx="469" cy="379" rx="224" ry="20" fill="#4F46E5" opacity=".06"/>
+  <ellipse cx="469" cy="379" rx="188" ry="13" fill="#4F46E5" opacity=".10"/>
+
+  <!-- Decorative leaves behind phone -->
+  <g>
+    <path d="M347 260 C283 238 227 193 218 143 C267 133 322 177 347 260Z" fill="url(#leaf)"/>
+    <path d="M354 286 C286 290 231 272 220 240 C261 211 320 235 354 286Z" fill="#8B5CF6" opacity=".78"/>
+    <path d="M346 258 Q287 200 236 155" fill="none" stroke="#FFFFFF" stroke-width="3" opacity=".48"/>
+    <path d="M352 283 Q290 260 235 246" fill="none" stroke="#FFFFFF" stroke-width="3" opacity=".38"/>
+  </g>
+
+  <!-- Brand accent rays -->
+  <g stroke="#F97316" stroke-width="9" stroke-linecap="round">
+    <path d="M594 71 L602 45"/>
+    <path d="M624 94 L646 69"/>
+    <path d="M646 119 L672 115"/>
+  </g>
+
+  <!-- Smartphone outer body -->
+  <g transform="rotate(-8 447 207)">
+    <rect x="329" y="42" width="222" height="324" rx="43" fill="url(#phoneBody)"/>
+    <rect x="343" y="57" width="194" height="294" rx="31" fill="#0F172A" opacity=".20"/>
+    <rect x="348" y="59" width="184" height="286" rx="27" fill="url(#paper)"/>
+    <rect x="414" y="49" width="52" height="5" rx="2.5" fill="#0F172A"/>
+    <!-- Profile icon -->
+    <circle cx="441" cy="129" r="31" fill="#6366F1"/>
+    <circle cx="441" cy="119" r="10" fill="#FFFFFF"/>
+    <path d="M421 145 Q441 119 461 145 Q456 157 441 157 Q426 157 421 145Z" fill="#FFFFFF"/>
+    <!-- Profile information lines -->
+    <rect x="374" y="174" width="133" height="9" rx="4.5" fill="#818CF8" opacity=".68"/>
+    <rect x="374" y="193" width="119" height="9" rx="4.5" fill="#818CF8" opacity=".42"/>
+    <!-- Lower content hint -->
+    <rect x="374" y="222" width="48" height="72" rx="20" fill="#E2E8F0"/>
+  </g>
+
+  <!-- Floating order slip / receipt -->
+  <g transform="rotate(-9 555 278)">
+    <path d="M462 205 Q462 190 478 190 L595 190 Q612 190 612 207
+             L612 331 L600 343 L588 334 L576 346 L564 336 L552 347
+             L540 337 L528 348 L516 338 L504 348 L492 338 L480 347
+             L468 337 L456 346 L456 213 Q456 205 462 205Z"
+          fill="#818CF8" opacity=".24"/>
+    <path d="M453 195 Q453 180 469 180 L588 180 Q604 180 604 197
+             L604 319 L592 331 L580 322 L568 334 L556 324 L544 335
+             L532 325 L520 336 L508 326 L496 336 L484 326 L472 336
+             L460 326 L448 335 L448 204 Q448 195 453 195Z"
+          fill="url(#paper)"/>
+    <!-- Cloche / serving dome -->
+    <path d="M493 246 C494 221 511 204 532 204 C554 204 570 221 571 246Z"
+          fill="#6366F1"/>
+    <path d="M488 248 Q532 239 576 248 L576 258 Q532 251 488 260Z" fill="#4F46E5"/>
+    <path d="M530 202 L530 194" stroke="#6366F1" stroke-width="6" stroke-linecap="round"/>
+    <path d="M509 267 L556 267" stroke="#818CF8" stroke-width="8" stroke-linecap="round" opacity=".72"/>
+    <path d="M500 288 L559 288" stroke="#818CF8" stroke-width="8" stroke-linecap="round" opacity=".72"/>
+    <path d="M505 305 L551 305" stroke="#94A3B8" stroke-width="7" stroke-linecap="round" opacity=".55"/>
+  </g>
+
+  <!-- Small highlights on phone -->
+  <path d="M361 92 Q356 108 359 124" fill="none" stroke="#FFFFFF" stroke-width="4" opacity=".35" stroke-linecap="round"/>
+</svg>
