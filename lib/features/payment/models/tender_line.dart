@@ -7,16 +7,19 @@ import 'package:restaurant_pos_system/data/models/bill_generation_models.dart';
 /// with its own mode. Splitting a bill across cash and UPI is therefore a
 /// single call and a single receipt, not two sequential payments.
 class TenderLine {
-  /// Matches the `modeId` sent to SavePayment: 1 cash, 3 UPI.
+  /// Matches the `modeId` sent to SavePayment: 1 cash, 2 card, 3 UPI (or dynamic ID).
   final int modeId;
 
-  /// 'cash' | 'upi' — the key the picker and icons use.
+  /// 'cash' | 'upi' | 'card' | dynamic lowercase name — key the picker and icons use.
   final String method;
 
   final double amount;
 
-  /// Transaction reference for UPI. Empty for cash.
+  /// Transaction reference for UPI / card. Always empty for cash per API spec.
   final String refId;
+
+  /// Last 4 digits for card payments. Empty if not card.
+  final String cardNo;
 
   /// Cash handed over, when this is a cash line and the customer overpaid.
   /// Only cash produces change, so only a cash line can carry a return.
@@ -34,12 +37,14 @@ class TenderLine {
     required this.method,
     required this.amount,
     this.refId = '',
+    this.cardNo = '',
     this.cashTendered = 0,
     this.roundOffAmount = 0.0,
     DateTime? createdAt,
   }) : createdAt = createdAt ?? DateTime.now();
 
   bool get isCash => method == 'cash';
+  bool get isCard => method == 'card';
 
   /// Effective bill balance covered by this tender (cash paid + cash round-off).
   double get settledBillAmount => amount + roundOffAmount;
@@ -55,7 +60,10 @@ class TenderLine {
   String get label => switch (method) {
     'cash' => 'Cash',
     'upi' => 'UPI',
-    _ => method.toUpperCase(),
+    'card' => 'Card',
+    _ => method.isNotEmpty
+        ? '${method[0].toUpperCase()}${method.substring(1)}'
+        : 'Payment',
   };
 
   String get formattedTime {
@@ -72,13 +80,14 @@ class TenderLine {
     return '$day $month, ${hour.toString().padLeft(2, '0')}:$minute $ampm';
   }
 
-  /// The shape SavePayment expects. `status` defaults to settled (2), which
-  /// matches the live backend / billing counter client contract.
+  /// The shape SavePayment / createBill expect. Per POS_App_API_Reference.pdf:
+  /// `refId` is empty for cash, `cardNo` holds last digits for card, `status`
+  /// defaults to `PaymentDetail.statusSettled` (1 = paid).
   PaymentDetail toPaymentDetail() => PaymentDetail(
     paymentAmount: amount,
     modeId: modeId,
-    refId: refId,
-    cardNo: '',
+    refId: isCash ? '' : refId,
+    cardNo: isCard ? cardNo : '',
     returnAmt: returnAmount,
   );
 }

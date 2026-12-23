@@ -3,9 +3,11 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:restaurant_pos_system/core/constants/app_colors.dart';
 import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
+import 'package:restaurant_pos_system/core/utils/date_time_formatter.dart';
 import 'package:restaurant_pos_system/core/utils/haptic_helper.dart';
 import 'package:restaurant_pos_system/core/utils/snackbar_helper.dart';
 import 'package:restaurant_pos_system/data/models/day_summary_model.dart';
+import 'package:restaurant_pos_system/features/dashboard/providers/table_provider.dart';
 import 'package:restaurant_pos_system/features/day_end/providers/day_end_provider.dart';
 import 'package:restaurant_pos_system/shared/widgets/dialogs/app_glass_dialog.dart';
 
@@ -156,9 +158,11 @@ class _DayEndViewState extends State<DayEndView> {
     return Scaffold(
       backgroundColor: Colors.grey[50],
       appBar: AppBar(
+        titleSpacing: 0,
         title: const Text(
-          'Day-End Summary',
+          'Day-End',
           style: TextStyle(
+            fontSize: 17,
             fontWeight: FontWeight.w700,
             color: AppColors.textPrimary,
           ),
@@ -174,14 +178,21 @@ class _DayEndViewState extends State<DayEndView> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     TextButton.icon(
+                      style: TextButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        visualDensity: VisualDensity.compact,
+                      ),
                       onPressed:
                           provider.isLoading || provider.isClosing
                               ? null
                               : () => _pickBusinessDate(provider),
-                      icon: const Icon(Icons.calendar_today_rounded, size: 16),
+                      icon: const Icon(Icons.calendar_today_rounded, size: 15),
                       label: Text(
                         provider.selectedDate,
-                        style: const TextStyle(fontWeight: FontWeight.w600),
+                        style: const TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
                     IconButton(
@@ -293,6 +304,37 @@ class _DayEndViewState extends State<DayEndView> {
                     padding: const EdgeInsets.all(16),
                     children: [
                       _buildStatusBanner(totals),
+                      if (totals.paidAmount > totals.netAmount + 0.5) ...[
+                        const SizedBox(height: 10),
+                        _buildWarningBanner(
+                          title: 'Payment Reconciliation Alert',
+                          message:
+                              'Collected (${CurrencyConstants.format(totals.paidAmount)}) exceeds Net Sales (${CurrencyConstants.format(totals.netAmount)}) by ${CurrencyConstants.format(totals.paidAmount - totals.netAmount)}. Review duplicate or excess payments.',
+                        ),
+                      ],
+                      if (totals.openOrders == 0 && !totals.isClosed) ...[
+                        () {
+                          int localOpenBilled = 0;
+                          try {
+                            final tp = context.read<TableProvider>();
+                            for (final t in tp.tables) {
+                              localOpenBilled += t.activeOrders.length;
+                            }
+                          } catch (_) {}
+                          if (localOpenBilled <= 0) {
+                            return const SizedBox.shrink();
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 10),
+                            child: _buildWarningBanner(
+                              title:
+                                  '$localOpenBilled Active Table Order${localOpenBilled == 1 ? '' : 's'} Still Open',
+                              message:
+                                  'Server reports 0 open orders, but active/partially paid table order(s) remain on the dashboard. Settle them before closing the day.',
+                            ),
+                          );
+                        }(),
+                      ],
                       const SizedBox(height: 14),
                       _buildTotalsSection(totals),
                       const SizedBox(height: 14),
@@ -340,6 +382,18 @@ class _DayEndViewState extends State<DayEndView> {
                 ? '${totals.openOrders} Open Order${totals.openOrders == 1 ? '' : 's'} Pending'
                 : 'Ready for Day-End Close');
 
+    String formatIsoDisplay(String raw) {
+      final parsed = DateTimeFormatter.parseDateTime(raw);
+      if (parsed == null) return raw;
+      return DateTimeFormatter.formatDate(parsed);
+    }
+
+    String formatIsoDateTimeDisplay(String raw) {
+      final parsed = DateTimeFormatter.parseDateTime(raw);
+      if (parsed == null) return raw;
+      return DateTimeFormatter.formatDateTime(parsed);
+    }
+
     final String subtitle;
     if (isClosed) {
       final by =
@@ -348,7 +402,7 @@ class _DayEndViewState extends State<DayEndView> {
               : '';
       final at =
           (totals.closedAt != null && totals.closedAt!.isNotEmpty)
-              ? ' at ${totals.closedAt}'
+              ? ' on ${formatIsoDateTimeDisplay(totals.closedAt!)}'
               : '';
       subtitle =
           '${totals.outletName.isNotEmpty ? totals.outletName : 'Outlet'} closed$by$at';
@@ -357,7 +411,7 @@ class _DayEndViewState extends State<DayEndView> {
           'Bill or cancel all ${totals.openOrders} open order(s) before closing the day.';
     } else {
       subtitle =
-          'All orders for ${totals.businessDate.isNotEmpty ? totals.businessDate : 'today'} are closed.';
+          'All orders for ${totals.businessDate.isNotEmpty ? formatIsoDisplay(totals.businessDate) : 'today'} are closed.';
     }
 
     return Container(
@@ -397,6 +451,51 @@ class _DayEndViewState extends State<DayEndView> {
                   subtitle,
                   style: const TextStyle(
                     fontSize: 12.5,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildWarningBanner({
+    required String title,
+    required String message,
+  }) {
+    const accent = Color(0xFFB45309);
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFFBEB),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: accent.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.warning_amber_rounded, color: accent, size: 20),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                    color: accent,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  message,
+                  style: const TextStyle(
+                    fontSize: 12,
                     color: AppColors.textSecondary,
                   ),
                 ),

@@ -632,6 +632,36 @@ class BillingProvider extends ChangeNotifier {
       List<Map<String, dynamic>>? pdfTaxBreakdown;
       receipt.BillDetailsData? realBillData;
 
+      // Build receipt PaymentDetail list from submitted tenders so the thermal
+      // receipt AND defensive local ledger retain Paid/Due rows even when
+      // Order/getBillDetailByBillId returns an empty paymentDetail array.
+      final submittedReceiptPayments =
+          paymentDetails
+              .map(
+                (p) => receipt.PaymentDetail(
+                  paymentMode: switch (p.modeId) {
+                    1 => 'Cash',
+                    2 => 'Card',
+                    3 => 'UPI',
+                    _ => _selectedPaymentMode?.modeName ?? 'Payment',
+                  },
+                  paymentAmount: p.paymentAmount,
+                  returnAmt: p.returnAmt,
+                  refId: p.refId,
+                ),
+              )
+              .toList();
+      if (_billId != null &&
+          _billId!.isNotEmpty &&
+          submittedReceiptPayments.isNotEmpty) {
+        await HiveService.recordBillPayments(
+          _billId!,
+          submittedReceiptPayments.map((p) => p.toJson()).toList(),
+        );
+      }
+      realPayments =
+          submittedReceiptPayments.isNotEmpty ? submittedReceiptPayments : null;
+
       if (_billId != null && _billId!.isNotEmpty) {
         try {
           final billDetailsResponse = await ApiService.getBillDetailByBillId(
@@ -709,7 +739,15 @@ class BillingProvider extends ChangeNotifier {
             if (serverDisc > 0.004 || realDiscountAmount <= 0.004) {
               realDiscountAmount = serverDisc;
             }
-            realPayments = billData.paymentDetail;
+            if (billData.paymentDetail.isNotEmpty) {
+              realPayments = billData.paymentDetail;
+              await HiveService.syncBillPaymentsFromServer(
+                _billId!,
+                billData.paymentDetail.map((p) => p.toJson()).toList(),
+              );
+            } else if (submittedReceiptPayments.isNotEmpty) {
+              realPayments = submittedReceiptPayments;
+            }
             billTimestamp = billData.billHeadDt.resolveEffectiveBillDate(
               billId: _billId,
               orderNo: orderNumber,

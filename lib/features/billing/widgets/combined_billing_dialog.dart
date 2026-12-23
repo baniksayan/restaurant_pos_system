@@ -5,6 +5,8 @@ import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
 import 'package:restaurant_pos_system/core/utils/haptic_helper.dart';
 import 'package:restaurant_pos_system/core/utils/snackbar_helper.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
+import 'package:restaurant_pos_system/data/models/bill_details_response.dart'
+    as bill_details;
 import 'package:restaurant_pos_system/data/models/bill_generation_models.dart';
 import 'package:restaurant_pos_system/data/remote/api_service.dart';
 import 'package:restaurant_pos_system/features/billing/providers/billing_provider.dart';
@@ -246,6 +248,29 @@ class _CombinedBillingDialogState extends State<CombinedBillingDialog> {
 
       final billId = res.data!.billId;
       final generatedBillNo = res.data!.generatedBillNo;
+      final submittedReceiptPayments =
+          _payNow
+              ? [
+                bill_details.PaymentDetail(
+                  paymentMode:
+                      billingProvider.selectedPaymentMode?.modeName ??
+                      switch (paymentModeId) {
+                        1 => 'Cash',
+                        2 => 'Card',
+                        3 => 'UPI',
+                        _ => 'Payment',
+                      },
+                  paymentAmount: double.parse(paidAmount.toStringAsFixed(2)),
+                  returnAmt: 0,
+                ),
+              ]
+              : const <bill_details.PaymentDetail>[];
+      if (submittedReceiptPayments.isNotEmpty) {
+        await HiveService.recordBillPayments(
+          billId,
+          submittedReceiptPayments.map((p) => p.toJson()).toList(),
+        );
+      }
       await tableProvider.refreshTables(silent: true);
 
       final detailResp = await ApiService.getBillDetailByBillId(billId: billId);
@@ -303,7 +328,10 @@ class _CombinedBillingDialogState extends State<CombinedBillingDialog> {
           customerPhone: billData.billHeadDt.custMobNo,
           discountAmount:
               billData.billHeadDt.discountAmnt + billData.billHeadDt.specDisAmt,
-          payments: billData.paymentDetail,
+          payments:
+              billData.paymentDetail.isNotEmpty
+                  ? billData.paymentDetail
+                  : submittedReceiptPayments,
         );
         if (!mounted) return;
         Navigator.of(context).pop();

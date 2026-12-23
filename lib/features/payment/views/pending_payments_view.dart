@@ -137,10 +137,13 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
       final List<PendingBill> detailedBills = [];
 
       if (bills != null && bills.isNotEmpty) {
-        // Query paid amount for all bills so we never rely on ambiguous raw isPaid bit.
-        // Preserve server-reported status when the per-bill payment lookup fails (null).
+        // Hydrate paid amounts while strictly honoring GetBillForReprint's
+        // authoritative settled flag (isPaid == 2 / 'Paid'). Never re-admit a
+        // settled bill just because GetPaymentDtByBillId returned [].
         final resolvedBills = await Future.wait(
           bills.map((b) async {
+            if (b.isFullyPaid) return null; // Server confirms settled — exclude!
+
             double? apiPaid;
             if (GuidHelper.isValid(b.billId)) {
               try {
@@ -150,11 +153,34 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
             }
 
             if (apiPaid == null) {
-              if (b.isFullyPaid) return null;
+              final cachedPaid = GuidHelper.isValid(b.billId)
+                  ? HiveService.getRecordedPaidAmount(b.billId)
+                  : 0.0;
+              if (cachedPaid > 0.004) {
+                if (CurrencyConstants.isAmountSettled(
+                  total: b.amount,
+                  paid: cachedPaid,
+                )) {
+                  return null;
+                }
+                return b.copyWith(
+                  paidAmount: cachedPaid,
+                  balanceAmount:
+                      (b.amount - cachedPaid) > 0 ? (b.amount - cachedPaid) : 0.0,
+                  isPaid: 1,
+                  paymentStatus: 'Partially Paid',
+                );
+              }
               return b;
             }
 
-            final paid = apiPaid > 0 ? apiPaid : 0.0;
+            double paid = apiPaid > 0 ? apiPaid : 0.0;
+            if (paid <= 0.004 && GuidHelper.isValid(b.billId)) {
+              final cachedPaid = HiveService.getRecordedPaidAmount(b.billId);
+              if (cachedPaid > 0.004) {
+                paid = cachedPaid;
+              }
+            }
             final total = b.amount;
             final isFullyPaid = CurrencyConstants.isAmountSettled(
               total: total,
@@ -163,7 +189,7 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
             if (isFullyPaid) return null; // Settled bill, exclude
 
             final due = (total - paid) > 0 ? (total - paid) : 0.0;
-            final isPartial = paid > 0.004;
+            final isPartial = paid > 0.004 || b.isPartiallyPaid;
 
             return b.copyWith(
               paidAmount: paid,
@@ -325,10 +351,27 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
                     }
                   }
 
+                  // Check if server reprint list already confirms this bill Paid
+                  final matchedReprint = (bills != null &&
+                          GuidHelper.isValid(billId))
+                      ? bills
+                          .where((rb) => GuidHelper.areEqual(rb.billId, billId))
+                          .firstOrNull
+                      : null;
+                  if (matchedReprint != null && matchedReprint.isFullyPaid) {
+                    if (existingIndex >= 0) {
+                      detailedBills.removeAt(existingIndex);
+                    }
+                    continue;
+                  }
+
                   if (apiPaid != null && apiPaid > 0) {
                     paidAmount = apiPaid;
                   } else if (billDetailPaid != null && billDetailPaid > 0) {
                     paidAmount = billDetailPaid;
+                  } else if (GuidHelper.isValid(billId) &&
+                      HiveService.getRecordedPaidAmount(billId!) > 0.004) {
+                    paidAmount = HiveService.getRecordedPaidAmount(billId);
                   } else if (apiPaid == null && existingIndex >= 0) {
                     paidAmount = detailedBills[existingIndex].paidAmount;
                   }
@@ -365,7 +408,9 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
                     total: billTotal,
                     paid: paidAmount,
                   );
-                  final isPartiallyPaid = paidAmount > 0.004 && !isFullyPaid;
+                  final isPartiallyPaid = !isFullyPaid &&
+                      (paidAmount > 0.004 ||
+                          matchedReprint?.isPartiallyPaid == true);
                   final dueAmount = isFullyPaid
                       ? 0.0
                       : ((billTotal - paidAmount) > 0
@@ -795,7 +840,7 @@ class _PendingPaymentsViewState extends State<PendingPaymentsView> {
                   ),
                   SizedBox(height: 1),
                   Text(
-                    'Outstanding & unpaid bills · Ready for settlement',
+                    'Unpaid & partially paid bills',
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w500,

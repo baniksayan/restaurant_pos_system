@@ -9,6 +9,7 @@ import 'package:restaurant_pos_system/core/utils/guid_helper.dart';
 import 'package:restaurant_pos_system/core/utils/haptic_helper.dart';
 import 'package:restaurant_pos_system/core/utils/snackbar_helper.dart';
 import 'package:restaurant_pos_system/data/local/hive_service.dart';
+import 'package:restaurant_pos_system/data/models/bill_details_response.dart';
 import 'package:restaurant_pos_system/data/models/pending_bill.dart';
 import 'package:restaurant_pos_system/data/remote/api_service.dart';
 import 'package:restaurant_pos_system/features/billing/widgets/bill_pdf_viewer_dialog.dart';
@@ -376,10 +377,50 @@ class _ReprintViewState extends State<ReprintView> {
             try {
               apiPaid = await ApiService.getPaidAmountForBill(billId: b.billId);
             } catch (_) {}
-            if (apiPaid == null) return b;
+            if (apiPaid == null) {
+              final cachedPaid = HiveService.getRecordedPaidAmount(b.billId);
+              if (cachedPaid > 0.004) {
+                final settled = CurrencyConstants.isAmountSettled(
+                  total: b.amount,
+                  paid: cachedPaid,
+                );
+                return b.copyWith(
+                  paidAmount: cachedPaid,
+                  balanceAmount:
+                      settled
+                          ? 0.0
+                          : ((b.amount - cachedPaid) > 0
+                              ? (b.amount - cachedPaid)
+                              : 0.0),
+                  isPaid: settled ? 2 : 1,
+                  paymentStatus: settled ? 'Paid' : 'Partially Paid',
+                );
+              }
+              return b;
+            }
             if (apiPaid <= 0.004) {
-              // Keep existing server-reported Paid/Partially Paid status when
-              // payment rows are absent (e.g. historical bills).
+              // If backend returned empty payment rows, hydrate from local
+              // ledger for partially paid bills; never downgrade Paid (isPaid=2).
+              if (!b.isFullyPaid) {
+                final cachedPaid = HiveService.getRecordedPaidAmount(b.billId);
+                if (cachedPaid > 0.004) {
+                  final settled = CurrencyConstants.isAmountSettled(
+                    total: b.amount,
+                    paid: cachedPaid,
+                  );
+                  return b.copyWith(
+                    paidAmount: cachedPaid,
+                    balanceAmount:
+                        settled
+                            ? 0.0
+                            : ((b.amount - cachedPaid) > 0
+                                ? (b.amount - cachedPaid)
+                                : 0.0),
+                    isPaid: settled ? 2 : 1,
+                    paymentStatus: settled ? 'Paid' : 'Partially Paid',
+                  );
+                }
+              }
               return b;
             }
             if (CurrencyConstants.isAmountSettled(
@@ -742,6 +783,13 @@ class _ReprintViewState extends State<ReprintView> {
               .toList()
           : null;
 
+      final resolvedPayments =
+          billData.paymentDetail.isNotEmpty
+              ? billData.paymentDetail
+              : HiveService.getRecordedBillPayments(bill.billId)
+                  .map(PaymentDetail.fromJson)
+                  .toList();
+
       final billBytes = await PDFService.generateThermalBill(
         items: items,
         tableId: bill.orderNo,
@@ -764,7 +812,7 @@ class _ReprintViewState extends State<ReprintView> {
         customerName: resolvedCustomerName,
         customerPhone: billData.billHeadDt.custMobNo,
         discountAmount: discountAmount,
-        payments: billData.paymentDetail,
+        payments: resolvedPayments,
       );
 
       if (!mounted) return;
@@ -2414,7 +2462,7 @@ class _ReprintBillCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final paid = bill.isFullyPaid;
     final partiallyPaid = !paid && bill.isPartiallyPaid;
-    final canReprint = paid;
+    final canReprint = paid || partiallyPaid;
 
     // Card border color matches payment status:
     // Green for Paid, Amber/Yellow for Partially Paid, Red for Not Paid
@@ -2635,9 +2683,11 @@ class _ReprintBillCard extends StatelessWidget {
                           Padding(
                             padding: const EdgeInsets.only(top: 2),
                             child: Text(
-                              'Due: ${CurrencyConstants.format(bill.effectiveDueAmount)}',
+                              bill.effectivePaidAmount > 0.004
+                                  ? 'Paid: ${CurrencyConstants.format(bill.effectivePaidAmount)} · Due: ${CurrencyConstants.format(bill.effectiveDueAmount)}'
+                                  : 'Partial payment (balance syncing)',
                               style: const TextStyle(
-                                fontSize: 11,
+                                fontSize: 10.5,
                                 fontWeight: FontWeight.w700,
                                 color: Color(0xFFB45309),
                               ),
@@ -2761,10 +2811,10 @@ class _ReprintBillCard extends StatelessWidget {
                     label: Text(
                       isOpening
                           ? 'GENERATING...'
-                          : canReprint
+                          : paid
                               ? 'VIEW & REPRINT BILL'
                               : partiallyPaid
-                                  ? 'PARTIALLY PAID (REPRINT)'
+                                  ? 'REPRINT PARTIAL BILL'
                                   : 'UNPAID (REPRINT)',
                       style: TextStyle(
                         fontWeight: FontWeight.w800,

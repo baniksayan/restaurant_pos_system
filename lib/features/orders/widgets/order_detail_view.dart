@@ -304,6 +304,10 @@ class _OrderDetailViewState extends State<OrderDetailView>
     if (_bills.isNotEmpty) {
       return _bills.fold<double>(0.0, (sum, b) => sum + b.effectivePaidAmount);
     }
+    final bid = _billId;
+    if (bid != null && GuidHelper.isValid(bid)) {
+      return HiveService.getRecordedPaidAmount(bid);
+    }
     return 0.0;
   }
 
@@ -422,10 +426,14 @@ class _OrderDetailViewState extends State<OrderDetailView>
 
   String get _displayStatusText {
     final bool isPaid = _isActuallyBilled && _isActuallyPaid;
-    final bool isUnpaidBill = _isActuallyBilled && !_isActuallyPaid;
+    final bool isPartial = _isActuallyBilled && _isPartiallyPaid;
+    final bool isUnpaidBill = _isActuallyBilled && !_isActuallyPaid && !isPartial;
 
     if (isPaid || widget.order.status == OrderStatusType.completed) {
       return 'Completed';
+    }
+    if (isPartial) {
+      return 'Partially Paid';
     }
     if (isUnpaidBill) {
       return 'Payment Pending';
@@ -642,12 +650,27 @@ class _OrderDetailViewState extends State<OrderDetailView>
       if (!mounted) return;
       final response = futures[0] as BillDetailsResponse?;
       final payments = futures[1] as List<PaymentDetail>?;
+      if (payments != null && payments.isNotEmpty) {
+        await HiveService.syncBillPaymentsFromServer(
+          billId,
+          payments.map((p) => p.toJson()).toList(),
+        );
+      }
+      if (!mounted) return;
       setState(() {
         if (response?.isSuccess == true && response?.data != null) {
           _billDetails = response!.data;
         }
         if (payments != null && payments.isNotEmpty) {
           _paymentDetails = payments;
+        } else if (response?.data?.paymentDetail.isNotEmpty == true) {
+          _paymentDetails = response!.data!.paymentDetail;
+        } else {
+          final cached = HiveService.getRecordedBillPayments(billId);
+          if (cached.isNotEmpty) {
+            _paymentDetails =
+                cached.map(PaymentDetail.fromJson).toList();
+          }
         }
       });
     } catch (e) {
@@ -1479,7 +1502,7 @@ class _OrderDetailViewState extends State<OrderDetailView>
     }
 
     if (isPaid && modes.isEmpty) {
-      return _buildInfoRow('Payment Mode', 'Cash');
+      return _buildInfoRow('Payment Mode', 'Recorded (pending sync)');
     }
 
     return Padding(
@@ -2376,7 +2399,13 @@ class _OrderDetailViewState extends State<OrderDetailView>
       buttonColor = AppColors.primary;
       onPressed = _navigateToCart;
     } else if (_isActuallyBilled && !_isActuallyPaid) {
-      buttonText = 'Proceed to Payment · ${_grandTotal.toCurrency()}';
+      final payable =
+          _billDetails?.billHeadDt.effectivePayableAmount ?? _grandTotal;
+      final effectiveDue =
+          (payable - _totalPaidAmount) > 0.004
+              ? (payable - _totalPaidAmount)
+              : payable;
+      buttonText = 'Proceed to Payment · ${effectiveDue.toCurrency()}';
       buttonIcon = Icons.payments_rounded;
       buttonColor = const Color(0xFF10B981);
       onPressed = _navigateToPaymentWithBillId;

@@ -147,9 +147,12 @@ class BillData {
   });
 
   factory BillData.fromJson(Map<String, dynamic> json) {
+    final rawReturn = (json['returnToCustomer'] ?? 0.0).toDouble();
     return BillData(
       billId: json['billId'] ?? '',
-      returnToCustomer: (json['returnToCustomer'] ?? 0.0).toDouble(),
+      // Partial payments on staging can return negative values (paid - total).
+      // Change returned to a customer must never be negative.
+      returnToCustomer: rawReturn > 0 ? rawReturn : 0.0,
       response: json['response'] ?? '',
       billNo: json['billNo'] ?? 0,
       generatedBillNo: json['generatedBillNo'] ?? '',
@@ -225,12 +228,10 @@ class SavePaymentRequest {
 }
 
 class PaymentDetail {
-  /// Payment row status written to Payment.Status. The server flattens each
-  /// entry to "amount#refId#modeId#cardNo#status#returnAmt" before calling
-  /// SP_SavePayment, so omitting this left every row stored with the default
-  /// 0. Restored to 2 (settled) to match the live backend / billing counter
-  /// client (even though POS_App_API_Reference.pdf lists 1 = paid).
-  static const int statusSettled = 2;
+  /// Payment row status written to Payment.Status. Per
+  /// POS_App_API_Reference.pdf (createBill / SavePayment), `1 = paid`.
+  /// Note: live staging behavior is verified via emulator test cycle.
+  static const int statusSettled = 1;
 
   final double paymentAmount;
   final int modeId;

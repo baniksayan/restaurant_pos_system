@@ -485,6 +485,9 @@ class _MultiOrderManagementDialogState
               paidAmount = apiPaid;
             } else if (billDetailPaid != null && billDetailPaid > 0.004) {
               paidAmount = billDetailPaid;
+            } else if (GuidHelper.isValid(resolvedBillId) &&
+                HiveService.getRecordedPaidAmount(resolvedBillId!) > 0.004) {
+              paidAmount = HiveService.getRecordedPaidAmount(resolvedBillId);
             } else if (matchedReprintBill != null &&
                 matchedReprintBill.effectivePaidAmount > 0.004) {
               paidAmount = matchedReprintBill.effectivePaidAmount;
@@ -1821,6 +1824,7 @@ class _MultiOrderManagementDialogState
                   _buildPaymentReminderBanner(
                     remainingAmount: balanceAmount,
                     isDark: isDark,
+                    paidAmount: paidAmount,
                   ),
                 ],
 
@@ -2275,6 +2279,7 @@ class _MultiOrderManagementDialogState
   Widget _buildPaymentReminderBanner({
     required double remainingAmount,
     required bool isDark,
+    double paidAmount = 0.0,
   }) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
@@ -2300,7 +2305,9 @@ class _MultiOrderManagementDialogState
           const SizedBox(width: 6),
           Expanded(
             child: Text(
-              'Pay ${CurrencyConstants.symbol}${CurrencyConstants.formatWithoutSymbol(remainingAmount)} more to complete this bill',
+              paidAmount <= 0.004
+                  ? 'Partial payment recorded on server — tap to check balance'
+                  : 'Pay ${CurrencyConstants.symbol}${CurrencyConstants.formatWithoutSymbol(remainingAmount)} more to complete this bill',
               style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w600,

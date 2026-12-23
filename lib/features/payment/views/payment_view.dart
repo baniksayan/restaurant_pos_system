@@ -74,6 +74,7 @@ class _PaymentPageState extends State<PaymentPage>
   double _alreadyPaidAmount = 0;
   bool _loadingDetails = false;
   bool _savedSettled = false;
+  bool _serverSaysPartialWithoutRows = false;
 
   late final AnimationController _fadeController;
   late final Animation<double> _fadeIn;
@@ -195,6 +196,33 @@ class _PaymentPageState extends State<PaymentPage>
         final fetchedPayments = await ApiService.getPaymentsForBill(
           billId: effectiveBillId,
         );
+        // Also check authoritative bill status from GetBillForReprint so a bill
+        // already settled on the server (isPaid == 2) can never be charged again
+        // when GetPaymentDtByBillId returns an empty list.
+        bool serverSaysPaid = false;
+        bool serverSaysPartial = false;
+        try {
+          final outletId = HiveService.getOutletId();
+          if (outletId != null && outletId > 0) {
+            final now = DateTime.now();
+            final reprintList = await ApiService.getBillsForReprint(
+              outletId: outletId,
+              from: now.subtract(const Duration(days: 30)),
+              to: now.add(const Duration(days: 1)),
+            );
+            final matched = reprintList
+                ?.where((rb) => GuidHelper.areEqual(rb.billId, effectiveBillId))
+                .firstOrNull;
+            if (matched != null) {
+              serverSaysPaid = matched.isFullyPaid;
+              serverSaysPartial = matched.isPartiallyPaid;
+              if (_actualBillAmount == null || _actualBillAmount! <= 0.004) {
+                if (matched.amount > 0.004) _actualBillAmount = matched.amount;
+              }
+            }
+          }
+        } catch (_) {}
+
         if (fetchedPayments != null && fetchedPayments.isNotEmpty) {
           _previousPayments = List<bill_details.PaymentDetail>.from(
             fetchedPayments,
@@ -203,23 +231,58 @@ class _PaymentPageState extends State<PaymentPage>
             0.0,
             (sum, p) => sum + p.paymentAmount,
           );
+          await HiveService.syncBillPaymentsFromServer(
+            effectiveBillId,
+            fetchedPayments.map((p) => p.toJson()).toList(),
+          );
         } else if (billDetails?.data != null &&
             billDetails!.data!.totalPaidAmount > 0.004) {
           _previousPayments = List<bill_details.PaymentDetail>.from(
             billDetails.data!.paymentDetail,
           );
           _alreadyPaidAmount = billDetails.data!.totalPaidAmount;
+          await HiveService.syncBillPaymentsFromServer(
+            effectiveBillId,
+            billDetails.data!.paymentDetail.map((p) => p.toJson()).toList(),
+          );
+        } else if (serverSaysPaid && billTotalAmount > 0.004) {
+          _alreadyPaidAmount = billTotalAmount;
+          final cachedRows = HiveService.getRecordedBillPayments(effectiveBillId);
+          if (cachedRows.isNotEmpty) {
+            _previousPayments = cachedRows
+                .map(bill_details.PaymentDetail.fromJson)
+                .toList();
+          }
+        } else {
+          // Backend payment detail endpoints returned empty; hydrate from our
+          // defensive local ledger of confirmed createBill/SavePayment calls.
+          final cachedRows = HiveService.getRecordedBillPayments(effectiveBillId);
+          if (cachedRows.isNotEmpty) {
+            _previousPayments = cachedRows
+                .map(bill_details.PaymentDetail.fromJson)
+                .toList();
+            _alreadyPaidAmount = _previousPayments.fold<double>(
+              0.0,
+              (sum, p) => sum + p.paymentAmount,
+            );
+          }
         }
 
         debugPrint(
           '[PaymentPage] Loaded billId=$effectiveBillId total=$billTotalAmount '
           'apiPayments=${fetchedPayments?.length} '
           'billDetailPayments=${billDetails?.data?.paymentDetail.length} '
+          'serverSaysPaid=$serverSaysPaid serverSaysPartial=$serverSaysPartial '
           'alreadyPaid=$_alreadyPaidAmount',
         );
 
         // Check if already paid in full from earlier transaction
+        _serverSaysPartialWithoutRows =
+            !serverSaysPaid &&
+            serverSaysPartial &&
+            _alreadyPaidAmount <= 0.004;
         final bool isAlreadyFullyPaid =
+            serverSaysPaid ||
             CurrencyConstants.isAmountSettled(
               total: billTotalAmount,
               paid: _alreadyPaidAmount,
@@ -531,6 +594,46 @@ class _PaymentPageState extends State<PaymentPage>
                       remainingAmount: _remainingAfterStaged,
                       status: currentStatus,
                     ),
+                    if (_serverSaysPartialWithoutRows &&
+                        !_isAlreadySettled) ...[
+                      const SizedBox(height: 10),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFFBEB),
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(
+                            color: const Color(0xFFFDE68A),
+                            width: 1,
+                          ),
+                        ),
+                        child: const Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Icon(
+                              Icons.warning_amber_rounded,
+                              size: 18,
+                              color: Color(0xFFB45309),
+                            ),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Server marks this bill Partially Paid, but itemized payment history returned empty. Confirm prior amount paid before collecting.',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: Color(0xFF92400E),
+                                  height: 1.3,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 14),
 
                     // 2. Breakdown Card (Total Amount, Amount Paid, Amount Due, Return to Customer)
@@ -768,27 +871,86 @@ class _PaymentPageState extends State<PaymentPage>
           await HiveService.saveBillTimestamp(widget.orderNumber!, now);
         }
 
-        final isFullyPaidNow =
-            CurrencyConstants.isAmountSettled(
-              total: billTotalAmount,
-              paid: _totalCovered,
-            ) ||
-            (billTotalAmount > 0.004 && _remainingAfterStaged <= 0.004);
-
         final savedBatch = _tenders
             .map(
               (t) => bill_details.PaymentDetail(
                 paymentMode: t.label,
                 paymentAmount: t.amount,
                 returnAmt: t.returnAmount,
-                refId: t.refId,
+                refId: t.isCash ? '' : t.refId,
               ),
             )
             .toList();
+
+        // Persist confirmed tenders locally as defensive fallback in case
+        // GetPaymentDtByBillId omits rows after SavePayment.
+        await HiveService.recordBillPayments(
+          billId,
+          savedBatch.map((p) => p.toJson()).toList(),
+        );
+
         final double paidThisSession = _stagedTotal;
         final double returnThisSession = totalReturnAmount;
-        final double remainingDueAfterThis = _remainingAfterStaged;
-        final double totalPaidUpdated = _alreadyPaidAmount + _stagedTotal;
+        double totalPaidUpdated = _alreadyPaidAmount + _stagedTotal;
+        double remainingDueAfterThis = _remainingAfterStaged;
+
+        // Verify authoritative settlement status directly from server after
+        // SavePayment so a bill closed on the server (isPaid == 2) NEVER shows
+        // a misleading "Partial Payment Recorded — Remaining Balance Due" popup.
+        bool serverConfirmedFull = false;
+        try {
+          final serverPayments = await ApiService.getPaymentsForBill(
+            billId: billId,
+          );
+          if (serverPayments != null && serverPayments.isNotEmpty) {
+            final serverSum = serverPayments.fold<double>(
+              0.0,
+              (sum, p) => sum + p.paymentAmount,
+            );
+            await HiveService.syncBillPaymentsFromServer(
+              billId,
+              serverPayments.map((p) => p.toJson()).toList(),
+            );
+            if (serverSum > totalPaidUpdated) {
+              totalPaidUpdated = serverSum;
+            }
+          }
+          final outletId = HiveService.getOutletId();
+          if (outletId != null && outletId > 0) {
+            final nowCheck = DateTime.now();
+            final reprintList = await ApiService.getBillsForReprint(
+              outletId: outletId,
+              from: nowCheck.subtract(const Duration(days: 30)),
+              to: nowCheck.add(const Duration(days: 1)),
+            );
+            final matched = reprintList
+                ?.where((rb) => GuidHelper.areEqual(rb.billId, billId))
+                .firstOrNull;
+            if (matched != null && matched.isFullyPaid) {
+              serverConfirmedFull = true;
+            }
+          }
+        } catch (e) {
+          debugPrint('[PaymentPage] Post-payment verification warning: $e');
+        }
+
+        final isFullyPaidNow =
+            serverConfirmedFull ||
+            CurrencyConstants.isAmountSettled(
+              total: billTotalAmount,
+              paid: totalPaidUpdated + _totalRoundOff,
+            ) ||
+            (billTotalAmount > 0.004 && remainingDueAfterThis <= 0.004);
+
+        if (isFullyPaidNow) {
+          totalPaidUpdated = billTotalAmount > totalPaidUpdated
+              ? billTotalAmount
+              : totalPaidUpdated;
+          remainingDueAfterThis = 0.0;
+        } else {
+          final left = billTotalAmount - (totalPaidUpdated + _totalRoundOff);
+          remainingDueAfterThis = left > 0.004 ? left : 0.0;
+        }
 
         // Clean up cart and table state ONLY IF bill is fully paid!
         if (mounted) {
@@ -841,7 +1003,7 @@ class _PaymentPageState extends State<PaymentPage>
 
         setState(() {
           _previousPayments.addAll(savedBatch);
-          _alreadyPaidAmount += _stagedTotal;
+          _alreadyPaidAmount = totalPaidUpdated;
           _tenders.clear();
           if (isFullyPaidNow) {
             _savedSettled = true;

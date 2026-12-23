@@ -130,7 +130,7 @@ void main() {
         expect(find.text('BL/UR/26-27/00069'), findsNothing);
         expect(find.text('Not Paid'), findsNothing);
         expect(find.text('UNPAID (REPRINT)'), findsNothing);
-        expect(find.text('PARTIALLY PAID (REPRINT)'), findsOneWidget);
+        expect(find.text('REPRINT PARTIAL BILL'), findsOneWidget);
 
         // Date formatted as DD/MM/YYYY and Time as HH:mm:ss via DateTimeFormatter
         expect(

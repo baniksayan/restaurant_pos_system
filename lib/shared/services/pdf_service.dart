@@ -942,6 +942,48 @@ class PDFService {
                   if (p.returnAmt > 0)
                     _thermalRow('Change', _formatCurrency(p.returnAmt)),
                 ],
+                () {
+                  final totalPaid = payments.fold<double>(
+                    0.0,
+                    (sum, p) => sum + p.paymentAmount,
+                  );
+                  final due = (effectiveTotal - totalPaid);
+                  if (due > 0.5) {
+                    return pw.Column(
+                      children: [
+                        pw.SizedBox(height: 3),
+                        _thermalTotalRow('Total Paid', totalPaid),
+                        _thermalTotalRow(
+                          'BALANCE DUE',
+                          due,
+                          emphasize: true,
+                        ),
+                        pw.SizedBox(height: 3),
+                        pw.Center(
+                          child: pw.Text(
+                            '*** PARTIALLY PAID ***',
+                            style: const pw.TextStyle(
+                              fontSize: 7.5,
+                              fontWeight: pw.FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  }
+                  return pw.Padding(
+                    padding: const pw.EdgeInsets.only(top: 3),
+                    child: pw.Center(
+                      child: pw.Text(
+                        'PAID IN FULL',
+                        style: const pw.TextStyle(
+                          fontSize: 7.5,
+                          fontWeight: pw.FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  );
+                }(),
               ],
 
               pw.SizedBox(height: 10),

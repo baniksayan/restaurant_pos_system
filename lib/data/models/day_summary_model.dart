@@ -107,9 +107,21 @@ class DaySummaryPayment {
   });
 
   factory DaySummaryPayment.fromJson(Map<String, dynamic> json) {
+    final modeId = _dsAsInt(json['modeId']);
+    final rawName = _dsAsString(json['modeName']).trim();
+    final resolvedName =
+        rawName.isNotEmpty
+            ? rawName
+            : switch (modeId) {
+              1 => 'Cash',
+              2 => 'Card',
+              3 => 'UPI',
+              > 0 => 'Mode #$modeId',
+              _ => 'Payment',
+            };
     return DaySummaryPayment(
-      modeId: _dsAsInt(json['modeId']),
-      modeName: _dsAsString(json['modeName'], 'Payment'),
+      modeId: modeId,
+      modeName: resolvedName,
       amount: _dsAsDouble(json['amount']),
       paymentCount: _dsAsInt(json['paymentCount']),
     );

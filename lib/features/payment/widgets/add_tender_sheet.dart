@@ -4,6 +4,8 @@ import 'package:qr_flutter/qr_flutter.dart';
 import 'package:restaurant_pos_system/core/constants/currency_constants.dart';
 import 'package:restaurant_pos_system/core/utils/haptic_helper.dart';
 import 'package:restaurant_pos_system/core/utils/snackbar_helper.dart';
+import 'package:restaurant_pos_system/data/models/payment_mode_api_res_model.dart';
+import 'package:restaurant_pos_system/data/remote/api_service.dart';
 import '../models/tender_line.dart';
 import '../services/upi_storage_service.dart';
 
@@ -45,9 +47,15 @@ class AddTenderSheet extends StatefulWidget {
 }
 
 class _AddTenderSheetState extends State<AddTenderSheet> {
-  String _method = 'upi'; // Defaults to UPI or cash
+  String _method = 'upi'; // Defaults to UPI (matches existing checkout flow)
+  int _selectedModeId = 3;
+  List<PaymentModeData> _modes = [
+    PaymentModeData(paymentModeId: 1, modeName: 'Cash'),
+    PaymentModeData(paymentModeId: 3, modeName: 'UPI'),
+  ];
   late final TextEditingController _amountController;
   final TextEditingController _refController = TextEditingController();
+  final TextEditingController _cardNoController = TextEditingController();
   String? _error;
   bool _userEditedAmount = false;
   String _upiId = UpiStorageService.defaultUpiId;
@@ -67,6 +75,49 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
           : '',
     );
     _loadStoredUpi();
+    _loadPaymentModes();
+  }
+
+  Future<void> _loadPaymentModes() async {
+    try {
+      final resp = await ApiService.getAllPaymentModes();
+      final fetched = (resp?.data ?? const <PaymentModeData>[])
+          .where((m) => (m.paymentModeId ?? 0) > 0 && (m.modeName ?? '').trim().isNotEmpty)
+          .toList();
+      if (!mounted || fetched.isEmpty) return;
+      setState(() {
+        _modes = fetched;
+        final matchesCurrent = fetched.any(
+          (m) => m.paymentModeId == _selectedModeId,
+        );
+        if (!matchesCurrent) {
+          final preferred = fetched.first;
+          _selectedModeId = preferred.paymentModeId ?? 1;
+          _method = _methodKeyFor(preferred);
+        }
+      });
+    } catch (_) {
+      // Keep fallback Cash / UPI modes when API fails or returns empty.
+    }
+  }
+
+  String _methodKeyFor(PaymentModeData m) {
+    final lower = (m.modeName ?? '').trim().toLowerCase();
+    if (lower.contains('cash')) return 'cash';
+    if (lower.contains('upi') || lower.contains('qr')) return 'upi';
+    if (lower.contains('card') || lower.contains('credit') || lower.contains('debit')) {
+      return 'card';
+    }
+    return lower.isNotEmpty ? lower : 'other';
+  }
+
+  IconData _iconForMethod(String key) {
+    return switch (key) {
+      'cash' => Icons.account_balance_wallet_outlined,
+      'upi' => Icons.qr_code_2_rounded,
+      'card' => Icons.credit_card_rounded,
+      _ => Icons.payments_outlined,
+    };
   }
 
   Future<void> _loadStoredUpi() async {
@@ -84,6 +135,7 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
   void dispose() {
     _amountController.dispose();
     _refController.dispose();
+    _cardNoController.dispose();
     super.dispose();
   }
 
@@ -91,11 +143,7 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
 
   double get _effectiveInputAmount => CurrencyConstants.roundCashAmount(_amount);
 
-  int get _modeId => switch (_method) {
-        'cash' => 1,
-        'upi' => 3,
-        _ => 1,
-      };
+  int get _modeId => _selectedModeId;
 
   double get _appliedAmount {
     final roundedIn = _effectiveInputAmount;
@@ -166,7 +214,8 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
         modeId: _modeId,
         method: _method,
         amount: _appliedAmount,
-        refId: _refController.text.trim(),
+        refId: _method == 'cash' ? '' : _refController.text.trim(),
+        cardNo: _method == 'card' ? _cardNoController.text.trim() : '',
         cashTendered: _method == 'cash' ? amount : 0,
         roundOffAmount: _roundOffAmount,
         createdAt: DateTime.now(),
@@ -276,13 +325,27 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
               ),
               const SizedBox(height: 16),
 
-              // Payment Method Selectors (Cash, UPI)
-              Row(
-                children: [
-                  _methodTile('cash', 'Cash', Icons.account_balance_wallet_outlined),
-                  const SizedBox(width: 10),
-                  _methodTile('upi', 'UPI', Icons.qr_code_2_rounded),
-                ],
+              // Dynamic Payment Method Selectors (loaded from GetPaymentMode with Cash/UPI fallback)
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: _modes.map((m) {
+                  final key = _methodKeyFor(m);
+                  final label = (m.modeName ?? key).trim();
+                  final modeId = m.paymentModeId ?? 1;
+                  final tileWidth = _modes.length == 2
+                      ? (MediaQuery.sizeOf(context).width - 50) / 2
+                      : ((MediaQuery.sizeOf(context).width - 60) / 3).clamp(90.0, 180.0);
+                  return SizedBox(
+                    width: tileWidth,
+                    child: _methodTile(
+                      modeId,
+                      key,
+                      label,
+                      _iconForMethod(key),
+                    ),
+                  );
+                }).toList(),
               ),
               const SizedBox(height: 16),
 
@@ -450,43 +513,89 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
               ),
               const SizedBox(height: 12),
 
-              // Reference / txn no. field
-              TextField(
-                controller: _refController,
-                textCapitalization: TextCapitalization.characters,
-                decoration: InputDecoration(
-                  prefixIcon: const Icon(
-                    Icons.receipt_long_outlined,
-                    size: 18,
-                    color: Color(0xFF64748B),
-                  ),
-                  hintText: 'Reference / txn no. (optional)',
-                  hintStyle: const TextStyle(
-                    fontSize: 13,
-                    color: Color(0xFF94A3B8),
-                  ),
-                  filled: true,
-                  fillColor: const Color(0xFFF8FAFC),
-                  contentPadding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(
-                      color: Color(0xFFE2E8F0),
-                      width: 1.2,
+              // Reference / txn no. field (hidden for Cash per API spec)
+              if (_method != 'cash') ...[
+                TextField(
+                  controller: _refController,
+                  textCapitalization: TextCapitalization.characters,
+                  decoration: InputDecoration(
+                    prefixIcon: const Icon(
+                      Icons.receipt_long_outlined,
+                      size: 18,
+                      color: Color(0xFF64748B),
                     ),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    borderSide: const BorderSide(
-                      color: Color(0xFF4F46E5),
-                      width: 1.5,
+                    hintText: _method == 'card'
+                        ? 'Approval / txn ref no. (optional)'
+                        : 'UPI reference / txn no. (optional)',
+                    hintStyle: const TextStyle(
+                      fontSize: 13,
+                      color: Color(0xFF94A3B8),
+                    ),
+                    filled: true,
+                    fillColor: const Color(0xFFF8FAFC),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(
+                        color: Color(0xFFE2E8F0),
+                        width: 1.2,
+                      ),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(
+                        color: Color(0xFF4F46E5),
+                        width: 1.5,
+                      ),
                     ),
                   ),
                 ),
-              ),
+              ],
+              if (_method == 'card') ...[
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _cardNoController,
+                  keyboardType: TextInputType.number,
+                  maxLength: 4,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  decoration: InputDecoration(
+                    counterText: '',
+                    prefixIcon: const Icon(
+                      Icons.credit_card_rounded,
+                      size: 18,
+                      color: Color(0xFF64748B),
+                    ),
+                    hintText: 'Last 4 digits of card (optional)',
+                    hintStyle: const TextStyle(
+                      fontSize: 13,
+                      color: Color(0xFF94A3B8),
+                    ),
+                    filled: true,
+                    fillColor: const Color(0xFFF8FAFC),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(
+                        color: Color(0xFFE2E8F0),
+                        width: 1.2,
+                      ),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(12),
+                      borderSide: const BorderSide(
+                        color: Color(0xFF4F46E5),
+                        width: 1.5,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
 
               // Return to Customer (for Cash)
               if (_change > 0) ...[
@@ -563,16 +672,16 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
     );
   }
 
-  Widget _methodTile(String value, String label, IconData icon) {
-    final selected = _method == value;
-    return Expanded(
-      child: InkWell(
+  Widget _methodTile(int modeId, String value, String label, IconData icon) {
+    final selected = _selectedModeId == modeId;
+    return InkWell(
         onTap: () {
           setState(() {
             final currentAmt = _amount;
             final matchesAutoValue = !_userEditedAmount ||
                 (currentAmt - widget.remaining).abs() <= 0.004 ||
                 (currentAmt - _roundedRemaining).abs() <= 0.004;
+            _selectedModeId = modeId;
             _method = value;
             if (matchesAutoValue) {
               _userEditedAmount = false;
@@ -583,7 +692,7 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
             if (value != 'cash' &&
                 _effectiveInputAmount > _roundedRemaining + 0.004) {
               _error =
-                  'Cannot exceed ${_roundedRemaining.toCurrency()} on ${value.toUpperCase()}';
+                  'Cannot exceed ${_roundedRemaining.toCurrency()} on ${label.toUpperCase()}';
             } else {
               _error = null;
             }
@@ -652,7 +761,6 @@ class _AddTenderSheetState extends State<AddTenderSheet> {
             ],
           ),
         ),
-      ),
-    );
+      );
   }
 }

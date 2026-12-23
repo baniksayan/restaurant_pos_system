@@ -1080,6 +1080,81 @@ class HiveService {
     }
   }
 
+  // Defensive per-bill payment ledger (used only as a fallback when
+  // Order/GetPaymentDtByBillId and getBillDetailByBillId.paymentDetail return
+  // empty arrays despite a confirmed createBill / SavePayment call).
+  // Server rows always take precedence and overwrite this cache when non-empty.
+  static Future<void> recordBillPayments(
+    String billId,
+    List<Map<String, dynamic>> rows,
+  ) async {
+    try {
+      final norm = _normId(billId);
+      if (norm.isEmpty || rows.isEmpty) return;
+      final existing = getRecordedBillPayments(norm);
+      final updated = <Map<String, dynamic>>[
+        ...existing,
+        ...rows.map((r) => Map<String, dynamic>.from(r)),
+      ];
+      await _safePosBox?.put('bill_payments_$norm', updated);
+      debugPrint(
+        '[HiveService] Recorded ${rows.length} payment row(s) for bill $norm '
+        '(total cached: ${updated.length})',
+      );
+    } catch (e) {
+      debugPrint('[HiveService] Error recording bill payments: $e');
+    }
+  }
+
+  static Future<void> syncBillPaymentsFromServer(
+    String billId,
+    List<Map<String, dynamic>> serverRows,
+  ) async {
+    try {
+      final norm = _normId(billId);
+      if (norm.isEmpty || serverRows.isEmpty) return;
+      await _safePosBox?.put(
+        'bill_payments_$norm',
+        serverRows.map((r) => Map<String, dynamic>.from(r)).toList(),
+      );
+    } catch (e) {
+      debugPrint('[HiveService] Error syncing bill payments: $e');
+    }
+  }
+
+  static List<Map<String, dynamic>> getRecordedBillPayments(String billId) {
+    try {
+      final norm = _normId(billId);
+      if (norm.isEmpty) return const <Map<String, dynamic>>[];
+      final raw =
+          _safePosBox?.get('bill_payments_$norm') ??
+          _safePosBox?.get('bill_payments_$billId');
+      if (raw is List) {
+        return raw
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m))
+            .toList();
+      }
+    } catch (e) {
+      debugPrint('[HiveService] Error reading bill payments: $e');
+    }
+    return const <Map<String, dynamic>>[];
+  }
+
+  static double getRecordedPaidAmount(String billId) {
+    final rows = getRecordedBillPayments(billId);
+    double sum = 0.0;
+    for (final r in rows) {
+      final amt = r['paymentAmount'];
+      if (amt is num) {
+        sum += amt.toDouble();
+      } else if (amt is String) {
+        sum += double.tryParse(amt.trim()) ?? 0.0;
+      }
+    }
+    return sum;
+  }
+
   /// Moves a cart/bill still stored under the old table-scoped key onto
   /// [orderId], once.
   ///

@@ -50,12 +50,18 @@ class BillDetailsResponse {
   });
 
   factory BillDetailsResponse.fromJson(Map<String, dynamic> json) {
+    final rawData = json['data'];
+    BillDetailsData? parsed;
+    if (rawData is Map && rawData.isNotEmpty) {
+      parsed = BillDetailsData.fromJson(Map<String, dynamic>.from(rawData));
+    }
     return BillDetailsResponse(
-      data:
-          json['data'] != null ? BillDetailsData.fromJson(json['data']) : null,
-      message: json['message'] ?? '',
-      isSuccess: json['isSuccess'] ?? false,
-      statusCode: json['statusCode'] ?? 0,
+      data: parsed,
+      message: (json['message'] ?? '').toString(),
+      isSuccess: json['isSuccess'] == true,
+      statusCode: (json['statusCode'] is num)
+          ? (json['statusCode'] as num).toInt()
+          : 0,
     );
   }
 
